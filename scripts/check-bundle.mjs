@@ -1,6 +1,6 @@
 // Exercise both public entry points without enumerating user applications.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -19,6 +19,28 @@ assert.equal(
   createHash("sha256").update(helper).digest("hex"),
   manifest.helperSha256,
 );
+if (process.platform === "linux") {
+  assert.equal(manifest.x11, "bin/umeko-cua-x11.so");
+  const path = resolve(root, manifest.x11);
+  const binary = readFileSync(path);
+  assert.equal(binary.length, manifest.x11Bytes);
+  assert.equal(
+    createHash("sha256").update(binary).digest("hex"),
+    manifest.x11Sha256,
+  );
+  assert.equal(manifest.x11License, "licenses/libXRes.txt");
+  assert.deepEqual(
+    readFileSync(resolve(root, manifest.x11License)),
+    readFileSync(new URL("../native/linux/libXRes.txt", import.meta.url)),
+  );
+  // Load the installed bridge without connecting to an X server.
+  execFileSync("/usr/bin/python3", [
+    "-I",
+    "-c",
+    "import ctypes, sys; lib = ctypes.CDLL(sys.argv[1]); lib.cua_x11; lib.free_png",
+    path,
+  ]);
+}
 const entry = resolve(root, manifest.entry);
 const desktop = spawn(process.execPath, [entry, "serve"], {
   cwd: root,

@@ -29,6 +29,11 @@ def gtk_fixture():
 
 
 def qt_fixture():
+    import os
+
+    # Keep the disposable Qt process independent of the user's input method.
+    # Some external IM plugins initialize D-Bus before Qt's AT-SPI bridge.
+    os.environ["QT_IM_MODULE"] = "compose"
     from PyQt5.QtWidgets import QApplication, QLineEdit, QPushButton, QVBoxLayout, QDialog
 
     app = QApplication(["umeko-cua-fixture"])
