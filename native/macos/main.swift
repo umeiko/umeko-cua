@@ -77,6 +77,10 @@ final class Desktop {
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 1.0)
         guard text(root, kAXRoleAttribute) == kAXApplicationRole else { throw Failure("unavailable", "Application is unavailable.") }
+        // Requesting index zero on an empty AXWindows list can return illegalArgument.
+        var count = 0
+        if AXUIElementGetAttributeValueCount(root, kAXWindowsAttribute as CFString, &count) == .success,
+           count == 0 { return [] }
         var raw: CFArray?
         guard AXUIElementCopyAttributeValues(root, kAXWindowsAttribute as CFString, 0, 256, &raw) == .success,
               let windows = raw as? [AXUIElement] else {
@@ -127,6 +131,9 @@ final class Desktop {
     private func capture(_ target: Target) throws -> Object {
         let unavailable = Failure("unavailable", "Cannot verify this single window. Observe again.")
         let denied = Failure("permission_required", "Grant Screen Recording to the host/helper, then restart it.")
+        // A command-line helper has no AppKit run loop to initialize CoreGraphics.
+        // SCContentFilter requires a live display connection, even for a single window.
+        guard !NSScreen.screens.isEmpty else { throw unavailable }
         let deadline = Date(timeIntervalSinceNow: 8)
         func wait<T>(_ start: (@escaping (T?, Error?) -> Void) -> Void) throws -> T {
             var done = false
@@ -146,11 +153,11 @@ final class Desktop {
         }
 
         // No public AX-to-CG window identifier. Accept only one AX window
-        // and one shareable normal window for this process, with exact metadata.
+        // and one visible shareable normal window for this process, with exact metadata.
         func resolve() throws -> (SCWindow, SCContentFilter) {
             guard CGPreflightScreenCaptureAccess() else { throw denied }
             let content: SCShareableContent = try wait {
-                SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false, completionHandler: $0)
+                SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: true, completionHandler: $0)
             }
             let candidates = content.windows.filter {
                 $0.owningApplication?.processID == target.app.processIdentifier && $0.windowLayer == 0
