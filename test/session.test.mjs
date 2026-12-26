@@ -1,0 +1,241 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { Session } from "../dist/session.js";
+import { makeServer } from "../dist/mcp.js";
+import { validate } from "../dist/protocol.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+
+function fixture() {
+  const calls = [];
+  const create = () => ({
+    async request(method, p) {
+      calls.push(method);
+      if (method === "listApps")
+        return [{ id: "/test/fixture", name: "Fixture" }];
+      assert.equal(p.appId, "/test/fixture");
+      if (method === "getWindows") return [{ id: "w", title: "Window" }];
+      assert.equal(p.windowId, "w");
+      if (method === "tree")
+        return {
+          snapshotId: "token",
+          elements: [{ name: "Apply", role: "Button", id: "apply" }],
+        };
+      if (method === "invoke") {
+        assert.equal(p.snapshotId, "token");
+        assert.equal(p.elementId, "apply");
+        return { dispatched: true };
+      }
+      throw Error("Unexpected request: " + method);
+    },
+    close() {
+      calls.push("close");
+    },
+  });
+  return { calls, create };
+}
+const select =
+  'const app=await cua.getApp("Fixture"); const win=await app.getWindow(); inspect(win.title)';
+test("consent gates all window reads, grants are scoped and revoked on reset", async (t) => {
+  const { calls, create } = fixture();
+  let count = 0;
+  const session = new Session(async (app) => {
+    assert.equal(app.id, "/test/fixture");
+    count++;
+    return true;
+  }, create);
+  t.after(() => session.reset());
+  const result = await session.run({ code: select });
+  assert.equal(result.content[0].text, "Window");
+  await session.run({
+    code: 'const btn=await win.find({name:"Apply"}); await btn.invoke(); await app.getWindows()',
+  });
+  assert.deepEqual(calls, [
+    "listApps",
+    "getWindows",
+    "tree",
+    "invoke",
+    "getWindows",
+  ]);
+  assert.equal(count, 1);
+  session.reset();
+  await session.run({ code: select });
+  assert.equal(count, 2);
+});
+test("deny prevents native enumeration", async (t) => {
+  const { calls, create } = fixture();
+  const session = new Session(async () => false, create);
+  t.after(() => session.reset());
+  await assert.rejects(session.run({ code: select }), { code: "denied" });
+  assert.deepEqual(calls, ["listApps"]);
+});
+test("reject unknown methods, stale identifiers and injected routes", async () => {
+  for (const method of ["constructor", "__proto__", "exec", "toString"])
+    assert.throws(() => validate(method, {}));
+  assert.throws(() =>
+    validate("invoke", { windowId: "a", appId: "a", elementId: "a" }),
+  );
+  assert.throws(() =>
+    validate("click", {
+      windowId: "w",
+      appId: "a",
+      x: 4,
+      y: 1,
+      frameId: "f",
+      useSystemInput: true,
+    }),
+  );
+});
+test("abort pending approval; late consent never results in native operations", async (t) => {
+  const { calls, create } = fixture();
+  const consent = Promise.withResolvers();
+  const ready = Promise.withResolvers();
+  const session = new Session(() => {
+    ready.resolve();
+    return consent.promise;
+  }, create);
+  t.after(() => session.reset());
+  const parent = new AbortController();
+  const pending = session.run({ code: select }, parent.signal);
+  await ready.promise;
+  await assert.rejects(session.run({ code: "inspect(1)" }), { code: "busy" });
+  parent.abort();
+  await assert.rejects(pending, { code: "cancelled" });
+  consent.resolve(true);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(calls, ["listApps", "close"]);
+});
+test("sync time limit also revokes grants", async (t) => {
+  const { create } = fixture();
+  let count = 0;
+  const session = new Session(async () => {
+    count++;
+    return true;
+  }, create);
+  t.after(() => session.reset());
+  await session.run({ code: select });
+  await assert.rejects(session.run({ code: "while(true){}", timeoutMs: 75 }), {
+    code: "timeout",
+  });
+  await session.run({ code: select });
+  assert.equal(count, 2);
+});
+for (const canAsk of [false, true]) {
+  test("MCP local transport, form elicitation " + canAsk, async (t) => {
+    const { create, calls } = fixture();
+    const server = makeServer(create);
+    const [left, right] = InMemoryTransport.createLinkedPair();
+    const client = new Client(
+      { name: "test", version: "1" },
+      { capabilities: canAsk ? { elicitation: { form: {} } } : {} },
+    );
+    let prompts = 0;
+    if (canAsk)
+      client.setRequestHandler(ElicitRequestSchema, async ({ params }) => {
+        prompts++;
+        assert.match(params.message, /\/test\/fixture/);
+        return { action: "accept", content: { allow: true } };
+      });
+    await Promise.all([client.connect(left), server.connect(right)]);
+    t.after(() => client.close());
+    assert.deepEqual(
+      (await client.listTools()).tools.map((x) => x.name).sort(),
+      ["cua_get_api_reference", "cua_reset", "cua_run_code"],
+    );
+    const reply = await client.callTool({
+      name: "cua_run_code",
+      arguments: { code: select },
+    });
+    assert.equal(prompts, canAsk ? 1 : 0);
+    if (canAsk) assert.equal(reply.content[0].text, "Window");
+    else {
+      assert.equal(reply.isError, true);
+      assert.deepEqual(calls, ["listApps"]);
+    }
+    const reset = await client.callTool({ name: "cua_reset", arguments: {} });
+    assert.match(reset.content[0].text, /reset/);
+  });
+}
+
+import { PassThrough } from "node:stream";
+import { readLines } from "../dist/native.js";
+test("native IPC preserves split UTF-8 characters and caps bytes before a newline", () => {
+  const pipe = new PassThrough();
+  const lines = [];
+  let failed = false;
+  readLines(
+    pipe,
+    6,
+    (line) => lines.push(line),
+    () => (failed = true),
+  );
+  const bytes = Buffer.from("测试\nok\n");
+  pipe.write(bytes.subarray(0, 2));
+  pipe.write(bytes.subarray(2));
+  assert.deepEqual(lines, ["测试", "ok"]);
+  pipe.write(Buffer.from("三四五"));
+  assert.ok(failed);
+  assert.ok(pipe.destroyed);
+});
+
+test("a dispatch consumes both observations, even on uncertain delivery", async (t) => {
+  const { create, calls } = fixture();
+  const backend = create();
+  const original = backend.request;
+  backend.request = async (method, p) => {
+    if (method === "screenshot") return { frameId: "f" };
+    if (method === "click") return {};
+    return original(method, p);
+  };
+  const session = new Session(
+    async () => true,
+    () => backend,
+  );
+  t.after(() => session.reset());
+  const run = (code) => session.run({ code });
+  await run(select);
+  await run(
+    'await win.tree(); await win.screenshot(); await win.invoke("apply")',
+  );
+  await assert.rejects(run('await win.invoke("apply")'), {
+    code: "stale_snapshot",
+  });
+  await assert.rejects(run("await win.click([0,0])"), { code: "stale_frame" });
+  await run("await win.tree(); await win.screenshot()");
+  await assert.rejects(run("await win.click([0,0])"), { code: "uncertain" });
+  await assert.rejects(run('await win.invoke("apply")'), {
+    code: "stale_snapshot",
+  });
+  assert.equal(calls.filter((x) => x === "invoke").length, 1);
+});
+
+for (const response of [
+  { action: "decline" },
+  { action: "cancel" },
+  { action: "accept", content: { allow: false } },
+]) {
+  test("MCP refuses " + JSON.stringify(response), async (t) => {
+    const { create, calls } = fixture();
+    const [left, right] = InMemoryTransport.createLinkedPair();
+    const server = makeServer(create);
+    const client = new Client(
+      { name: "test", version: "1" },
+      { capabilities: { elicitation: { form: {} } } },
+    );
+    client.setRequestHandler(ElicitRequestSchema, async ({ params }) => {
+      assert.equal(params.requestedSchema.properties.allow.default, false);
+      assert.match(params.message, /all windows/);
+      return response;
+    });
+    await Promise.all([client.connect(left), server.connect(right)]);
+    t.after(() => client.close());
+    const reply = await client.callTool({
+      name: "cua_run_code",
+      arguments: { code: select },
+    });
+    assert.equal(reply.isError, true);
+    assert.match(reply.content[0].text, /denied/);
+    assert.deepEqual(calls, ["listApps"]);
+  });
+}

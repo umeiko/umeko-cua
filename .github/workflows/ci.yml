@@ -1,0 +1,60 @@
+name: Check CUA
+on:
+  push:
+    branches: [main, 'integration/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - name: Install Linux fixture and accessibility bindings
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pyqt5 python3-gi gir1.2-atspi-2.0 gir1.2-gtk-3.0 at-spi2-core libatk-adaptor dbus-x11 xvfb xauth
+      - run: npm run build:native
+      - name: GTK and AT-SPI on an isolated display
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- xvfb-run -a /usr/bin/python3 native/linux/smoke.py
+        env:
+          GTK_MODULES: gail:atk-bridge
+          NO_AT_BRIDGE: '0'
+      - name: Linux adapter tests
+        if: runner.os == 'Linux'
+        run: /usr/bin/python3 -B native/linux/test_adapter.py
+      - name: Qt and AT-SPI on an isolated display
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- xvfb-run -a /usr/bin/python3 native/linux/smoke.py --qt
+        env:
+          QT_LINUX_ACCESSIBILITY_ALWAYS_ON: '1'
+      - name: macOS protocol with no UI actions
+        if: runner.os == 'macOS'
+        run: node native/macos/smoke.mjs
+      - name: Windows native fixture
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./native/windows/tests/test.ps1 -OutputDirectory ./out/native-tests
+      - name: Windows control test on a dedicated fixture
+        if: runner.os == 'Windows'
+        run: node scripts/windows-e2e.mjs
+      - run: npm run bundle -- out/check
+      - run: node out/check/dist/cli.js --help
+      - run: node scripts/check-bundle.mjs out/check
+      - run: python scripts/archive.py out/check out/packages

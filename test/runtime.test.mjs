@@ -1,0 +1,273 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { CuaRuntime, CuaTimeoutError } from "../dist/runtime/index.js";
+
+const apps = [
+  { id: "editor", name: "Editor" },
+  { id: "other", name: "Other" },
+];
+const windows = [{ id: "w1", title: "Document" }];
+const image = {
+  frameId: "f1",
+  data: "iVBORw0KGgo=",
+  mimeType: "image/png",
+  width: 800,
+  height: 600,
+};
+const target = { appId: "editor", windowId: "w1" };
+const open =
+  'const app = await cua.getApp("Editor"); const win = await app.getWindow()';
+
+function setup(t, replies = {}) {
+  const calls = [];
+  let snapshot = 0;
+  const runtime = new CuaRuntime(async (method, params) => {
+    calls.push([method, params]);
+    if (replies[method]) return replies[method](params);
+    if (method === "listApps") return apps;
+    if (method === "getWindows") return windows;
+    if (method === "screenshot") return image;
+    if (method === "tree")
+      return {
+        snapshotId: "s" + ++snapshot,
+        elements: [
+          { id: "a", name: "Save", role: "Button" },
+          { id: "b", name: "Text", role: "Edit" },
+          { id: "c", name: "Cancel", role: "Button" },
+        ],
+      };
+    return { dispatched: true };
+  });
+  t.after(() => runtime.dispose());
+  return { run: runtime.run.bind(runtime), calls, runtime };
+}
+
+test("top-level await, lexical bindings, closures and handles persist across calls", async (t) => {
+  const { run, calls } = setup(t);
+  assert.deepEqual(
+    await run(
+      "const [first, {name}] = await cua.listApps(); let n = 0; function count(){ return ++n }",
+    ),
+    [],
+  );
+  await run(
+    "const app = await cua.getApp(first.id); const [info] = await app.getWindows()",
+  );
+  await run("const win = await app.getWindow(info.id); n = 5");
+  assert.deepEqual(await run("inspect(count(), n, name); inspect(win)"), [
+    6,
+    6,
+    "Other",
+    windows[0],
+  ]);
+  assert.deepEqual(calls, [
+    ["listApps", {}],
+    ["listApps", {}],
+    ["getWindows", { appId: "editor" }],
+  ]);
+  await assert.rejects(run("win = null"), /read-only|constant/i);
+  assert.deepEqual(await run("inspect(win.title)"), ["Document"]);
+});
+
+test("no fuzzy matches or automatic choice of ambiguous apps, windows or elements", async (t) => {
+  const { run, calls } = setup(t, {
+    listApps: () => [...apps, { id: "e2", name: "Editor" }],
+    getWindows: () => [...windows, { id: "w2", title: "Other" }],
+  });
+  await assert.rejects(run('await cua.getApp("Ed")'), /not found/);
+  await assert.rejects(run('await cua.getApp("Editor")'), /Ambiguous/);
+  assert.ok(calls.every(([method]) => method === "listApps"));
+  await run('const app = await cua.getApp("editor")');
+  await assert.rejects(run("await app.getWindow()"), /Ambiguous/);
+  await run('const win = await app.getWindow("w1")');
+  await assert.rejects(run('await win.find({ role: "Button" })'), /Ambiguous/);
+  await assert.rejects(
+    run('await win.find({ label: "Save" })'),
+    /name and\/or role/,
+  );
+  assert.deepEqual(
+    await run('inspect((await win.findAll({role:"Button"})).map(e => e.name))'),
+    [["Save", "Cancel"]],
+  );
+});
+
+test("element actions retain originating snapshot and raw IDs use the latest read", async (t) => {
+  const { run, calls } = setup(t);
+  await run(open);
+  await assert.rejects(run('await win.invoke("a")'), /tree/);
+  await run('const button = await win.find({ name: "Save", role: "Button" })');
+  await run(
+    'const edit = await win.find({ name: "Text" }); await win.getAccessibilityTree()',
+  );
+  await run(
+    'await button.click(); await button.invoke(); await edit.setValue("a")',
+  );
+  await run('await win.invoke("c"); await win.setValue("b", "文档")');
+  assert.deepEqual(calls.slice(-5), [
+    ["invoke", { ...target, snapshotId: "s1", elementId: "a" }],
+    ["invoke", { ...target, snapshotId: "s1", elementId: "a" }],
+    ["setValue", { ...target, snapshotId: "s2", elementId: "b", value: "a" }],
+    ["invoke", { ...target, snapshotId: "s3", elementId: "c" }],
+    [
+      "setValue",
+      { ...target, snapshotId: "s3", elementId: "b", value: "文档" },
+    ],
+  ]);
+});
+
+test("screen capture, frame-relative input and keyboard actions", async (t) => {
+  const { run, calls } = setup(t);
+  await run(open);
+  await assert.rejects(run("await win.click([5, 6])"), /screenshot/);
+  assert.deepEqual(await run("inspect(await win.getScreenshot())"), [image]);
+  await run("await win.click([5, 6]); await win.scroll([1, 2], -120)");
+  await run(
+    'await win.typeText("你好"); await win.pressKey("s", ["Control"]); await win.pressKey("Enter")',
+  );
+  assert.deepEqual(calls.slice(-6), [
+    ["screenshot", target],
+    ["click", { ...target, x: 5, y: 6, frameId: "f1" }],
+    ["scroll", { ...target, x: 1, y: 2, frameId: "f1", delta: -120 }],
+    ["typeText", { ...target, text: "你好" }],
+    ["pressKey", { ...target, key: "s", modifiers: ["Control"] }],
+    ["pressKey", { ...target, key: "Enter" }],
+  ]);
+});
+
+test("permission rejection stops the action, preserving original host error and previous variables", async (t) => {
+  const denied = Object.assign(new Error("Permission denied"), {
+    code: "denied",
+  });
+  const { run, calls } = setup(t, {
+    getWindows: () => {
+      throw denied;
+    },
+  });
+  await run('const app = await cua.getApp("Editor")');
+  await assert.rejects(
+    run('const win = await app.getWindow(); await win.typeText("hi")'),
+    (e) => e === denied,
+  );
+  assert.deepEqual(
+    calls.map(([m]) => m),
+    ["listApps", "getWindows"],
+  );
+  assert.deepEqual(await run("inspect(app.id, typeof win)"), [
+    "editor",
+    "undefined",
+  ]);
+  assert.deepEqual(
+    await run(
+      "try { await app.getWindows() } catch (e) { inspect(e.message) }",
+    ),
+    ["Permission denied"],
+  );
+});
+
+test("no Node APIs, external modules or state shared across runtimes", async (t) => {
+  const { run } = setup(t);
+  const other = setup(t);
+  await run("const secret = 42");
+  assert.deepEqual(
+    await other.run(
+      "inspect(typeof secret, typeof process, typeof require, typeof fetch, typeof Buffer, typeof request)",
+    ),
+    Array(6).fill("undefined"),
+  );
+  await assert.rejects(run('await import("node:fs")'), /module/);
+  await assert.rejects(run('import fs from "node:fs"'), /import/);
+  await assert.rejects(
+    run('({}).constructor.constructor("return process")()'),
+    /process/,
+  );
+});
+
+test("busy loops, endless promise jobs and unresolved promises time out, then runtime is reusable", async (t) => {
+  const { run } = setup(t);
+  await run("let old = 1");
+  for (const script of [
+    "for (;;) {}",
+    "while(true) await 1",
+    "await new Promise(() => {})",
+  ]) {
+    await assert.rejects(run(script, { timeoutMs: 35 }), CuaTimeoutError);
+    assert.deepEqual(await run("inspect(typeof old, 2+2)"), ["undefined", 4]);
+  }
+});
+
+test("abort cleans up pending requests, late replies cannot trigger additional dispatch", async (t) => {
+  const busy = Promise.withResolvers(),
+    native = Promise.withResolvers();
+  const { run, calls } = setup(t, {
+    listApps: () => {
+      busy.resolve();
+      return native.promise;
+    },
+  });
+  const controller = new AbortController();
+  const pending = run(open, { signal: controller.signal });
+  await busy.promise;
+  await assert.rejects(run("inspect(1)"), /already running/);
+  controller.abort();
+  await assert.rejects(pending, /abort|cancel/i);
+  native.resolve(apps);
+  assert.deepEqual(await run("inspect(7)"), [7]);
+  assert.deepEqual(calls, [["listApps", {}]]);
+});
+
+test("unawaited calls are discarded and dispose stops in-flight work", async (t) => {
+  const busy = Promise.withResolvers();
+  const { run, calls, runtime } = setup(t, {
+    listApps: () => {
+      busy.resolve();
+      return new Promise(() => {});
+    },
+  });
+  await assert.rejects(run("cua.listApps()"), /Await all/);
+  assert.equal(calls.length, 0);
+  const pending = run("await cua.listApps()");
+  await busy.promise;
+  runtime.dispose();
+  await assert.rejects(pending, /disposed/);
+  await assert.rejects(run("inspect(1)"), /disposed/);
+});
+
+test("large source, request, output and native responses are bounded", async (t) => {
+  const { run } = setup(t, { listApps: () => "x".repeat(16 * 1024 * 1024) });
+  await assert.rejects(run(" ".repeat(100001)), /100000/);
+  await assert.rejects(run("inspect(...Array(513))"), /512/);
+  await assert.rejects(
+    run("new ArrayBuffer(150 * 1024 * 1024)"),
+    /out of memory/i,
+  );
+  await assert.rejects(run("await cua.listApps()"), /response too large/);
+  await assert.rejects(
+    run("for(let i=0; i<129; i++) cua.listApps()"),
+    /request limit/,
+  );
+  assert.deepEqual(await run("inspect(1)"), [1]);
+});
+
+test("large screenshot can be inspected, followed by another action and clean disposal", async (t) => {
+  const data = "A".repeat(8 * 1024 * 1024);
+  const { run } = setup(t, { screenshot: () => ({ ...image, data }) });
+  await run(open);
+  const [capture] = await run("inspect(await win.screenshot())");
+  assert.equal(capture.data.length, data.length);
+  assert.deepEqual(await run("inspect(await win.click([0, 0]))"), [
+    { dispatched: true },
+  ]);
+});
+
+test("a stalled native action times out without dispatching a queued action", async (t) => {
+  const { run, calls } = setup(t, { listApps: () => new Promise(() => {}) });
+  await run("inspect(0)");
+  await assert.rejects(
+    run("await Promise.all([cua.listApps(), cua.listApps()])", {
+      timeoutMs: 50,
+    }),
+    CuaTimeoutError,
+  );
+  assert.deepEqual(calls, [["listApps", {}]]);
+  assert.deepEqual(await run("inspect(1)"), [1]);
+});

@@ -1,0 +1,106 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Web.Script.Serialization;
+using System.Windows.Automation;
+using Params = System.Collections.Generic.Dictionary<string, object>;
+
+internal sealed class Failure : Exception
+{
+    internal readonly string Code;
+    internal Failure(string code, string message) : base(message) { Code = code; }
+}
+
+internal static partial class Program
+{
+    private const int RequestLimit = 1048576;
+
+    private static string Token() { return Guid.NewGuid().ToString("N"); }
+
+    private static string Read(Params p, string key, bool allowEmpty = false)
+    {
+        object value;
+        string s = p.TryGetValue(key, out value) ? value as string : null;
+        if (s == null || s.Length > 65536 || (!allowEmpty && s.Length == 0))
+            throw new Failure("invalid_params", "Expected a string for " + key + ".");
+        return s;
+    }
+
+    private static int Number(Params p, string key)
+    {
+        object value;
+        if (!p.TryGetValue(key, out value) || !(value is int))
+            throw new Failure("invalid_params", "Expected an integer for " + key + ".");
+        return (int)value;
+    }
+
+    private static object Dispatch(string method, Params p)
+    {
+        if (method == "listApps") return Enumerate(null);
+        if (method == "getWindows") return Enumerate(Read(p, "appId"));
+        Target target = Resolve(Read(p, "appId"), Read(p, "windowId"));
+        switch (method)
+        {
+            case "tree": return Tree(target);
+            case "screenshot": return Screenshot(target);
+            case "invoke": case "setValue": AccessibleAction(target, method, p); break;
+            case "click": case "scroll": Mouse(target, method, p); break;
+            case "typeText": case "pressKey": Keyboard(target, method, p); break;
+            default: throw new Failure("unknown_method", "Method is not supported.");
+        }
+        return new { dispatched = true };
+    }
+
+    private static object Reply(string line)
+    {
+        object id = null;
+        try
+        {
+            var json = new JavaScriptSerializer { RecursionLimit = 16, MaxJsonLength = RequestLimit };
+            var request = json.DeserializeObject(line) as Params;
+            object value;
+            if (request == null || !request.TryGetValue("id", out value) || !(value is int || value is long))
+                throw new Failure("invalid_request", "Expected a numeric request id.");
+            id = value;
+            var p = request.TryGetValue("params", out value) ? value as Params : new Params();
+            if (p == null) throw new Failure("invalid_request", "Expected an object for params.");
+            return new { id, result = Dispatch(Read(request, "method"), p) };
+        }
+        catch (Failure e) { return new { id, error = new { code = e.Code, message = e.Message } }; }
+        catch (ElementNotAvailableException)
+        {
+            return new { id, error = new { code = "stale_snapshot", message = "Element disappeared. Refresh the tree." } };
+        }
+        catch (Exception e)
+        {
+            // Native exceptions can contain target text and other private data.
+            return new { id, error = new { code = id == null ? "invalid_request" : "native_error",
+                message = "Windows helper could not complete request (" + e.GetType().Name + ")." } };
+        }
+    }
+
+    // Drain an oversized line as a single invalid request, without buffering its tail.
+    private static string ReadRequest(StreamReader reader)
+    {
+        var line = new StringBuilder();
+        int c;
+        while ((c = reader.Read()) >= 0 && c != '\n')
+            if (line.Length <= RequestLimit) line.Append((char)c);
+        if (c < 0 && line.Length == 0) return null;
+        return line.Length > RequestLimit ? "" : line.ToString();
+    }
+
+    [MTAThread]
+    private static void Main()
+    {
+        EnableDpiAwareness();
+        var utf8 = new UTF8Encoding(false);
+        var json = new JavaScriptSerializer { MaxJsonLength = 64000000 };
+        using (var reader = new StreamReader(Console.OpenStandardInput(), utf8))
+        using (var writer = new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true })
+        {
+            string line;
+            while ((line = ReadRequest(reader)) != null) writer.WriteLine(json.Serialize(Reply(line)));
+        }
+    }
+}

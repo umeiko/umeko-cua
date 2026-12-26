@@ -1,0 +1,31 @@
+{
+  "name": "umeko-cua",
+  "version": "0.0.0-dev",
+  "private": true,
+  "description": "Desktop automation for Umeko and MCP clients",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "umeko-cua": "dist/cli.js"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "build:native": "node scripts/build-native.mjs",
+    "bundle": "node scripts/bundle.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "acorn": "8.19.2",
+    "quickjs-emscripten": "0.32.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "prettier": "3.10.3",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,167 @@
+[CmdletBinding()]
+param (
+    [Parameter(Mandatory = $true)]
+    [string] $OutputDirectory
+)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+$helper = & (Join-Path $PSScriptRoot '..\build.ps1') -OutputDirectory $OutputDirectory
+$fixtureExe = Join-Path (Split-Path -Parent $helper) ('CuaFixture-' + [guid]::NewGuid().ToString('N') + '.exe')
+$compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+& $compiler /nologo /target:winexe /platform:x64 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$fixtureExe" (Join-Path $PSScriptRoot 'Fixture.cs')
+if ($LASTEXITCODE -ne 0) { throw 'Failed to build fixture' }
+
+$script:sequence = 0
+function Invoke-HelperRequest([string] $Method, [hashtable] $Parameters = @{}, [string] $ExpectError = '') {
+    $script:sequence++
+    $request = @{id = $script:sequence; method = $Method; params = $Parameters} | ConvertTo-Json -Compress -Depth 5
+    $writer.WriteLine($request)
+    $pending = $proc.StandardOutput.ReadLineAsync()
+    if (!$pending.Wait(10000) -or !$pending.Result) { throw "No response to $Method" }
+    $reply = $pending.Result | ConvertFrom-Json
+    if ($reply.id -ne $script:sequence) { throw "Unexpected id for $Method" }
+    if ($ExpectError) {
+        if ($reply.error.code -ne $ExpectError) { throw "$Method expected $ExpectError, got $($pending.Result.Substring(0, [Math]::Min(240, $pending.Result.Length)))" }
+        return
+    }
+    if ($reply.error) { throw "$Method failed $($reply.error.code) $($reply.error.message)" }
+    if ($Method -in @('invoke','setValue','click','scroll','pressKey','typeText')) {
+        if (!$reply.result.dispatched) { throw "$Method was not dispatched" }
+        return
+    }
+    return $reply.result
+}
+
+function Find-FixtureWindow([string] $Title) {
+    for ($i = 0; $i -lt 25; $i++) {
+        $match = Invoke-HelperRequest getWindows $app | Where-Object { $_.title -eq $Title }
+        if ($match) { return $match }
+        Start-Sleep -Milliseconds 80
+    }
+    throw "Missing fixture window '$Title'"
+}
+
+function Test-FixtureImage([hashtable] $Window, [string] $Color) {
+    $frame = Invoke-HelperRequest screenshot $Window
+    $stream = [System.IO.MemoryStream]::new([Convert]::FromBase64String($frame.data))
+    $bitmap = [System.Drawing.Bitmap]::new($stream)
+    try {
+        if ($frame.mimeType -ne 'image/png' -or $bitmap.Width -ne $frame.width -or $bitmap.Height -ne $frame.height) {
+            throw 'Image dimensions are inconsistent'
+        }
+        $pixel = $bitmap.GetPixel([int]($bitmap.Width * 0.8), [int]($bitmap.Height * 0.85))
+        if ($pixel.ToArgb() -ne [System.Drawing.Color]::FromName($Color).ToArgb()) { throw "Expected $Color but saw $pixel" }
+        return $frame
+    } finally {
+        $bitmap.Dispose()
+        $stream.Dispose()
+    }
+}
+
+$proc = [System.Diagnostics.Process]::new()
+$proc.StartInfo.FileName = $helper
+$proc.StartInfo.UseShellExecute = $false
+$proc.StartInfo.CreateNoWindow = $true
+$proc.StartInfo.RedirectStandardInput = $true
+$proc.StartInfo.RedirectStandardOutput = $true
+$proc.StartInfo.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$fixture = $null
+$wpf = $null
+$wpfExe = Join-Path (Split-Path -Parent $helper) ('WpfFixture-' + [guid]::NewGuid().ToString('N') + '.exe')
+try {
+    $null = $proc.Start()
+    $writer = [System.IO.StreamWriter]::new($proc.StandardInput.BaseStream, [System.Text.UTF8Encoding]::new($false))
+    $writer.AutoFlush = $true
+    $writer.WriteLine('{')
+    $invalid = $proc.StandardOutput.ReadLineAsync()
+    if (!$invalid.Wait(10000) -or ($invalid.Result | ConvertFrom-Json).error.code -ne 'invalid_request') {
+        throw 'Expected invalid_request for broken JSON'
+    }
+    $fixture = Start-Process -FilePath $fixtureExe -PassThru
+    $app = @{appId = $fixtureExe}
+    $target = $app + @{windowId = (Find-FixtureWindow 'CUA target').id}
+    $cover = $app + @{windowId = (Find-FixtureWindow 'CUA cover').id}
+    if (!(Invoke-HelperRequest listApps | Where-Object { $_.id -ceq $fixtureExe })) { throw 'Missing fixture app' }
+    Invoke-HelperRequest tree @{appId = 'wrong'; windowId = $target.windowId} stale_window
+    Invoke-HelperRequest tree ($app + @{windowId = '12345'}) stale_window
+    $null = Test-FixtureImage $cover Magenta
+    $screen = Test-FixtureImage $target Lime
+    $point = @{frameId = $screen.frameId; x = 50; y = 120}
+    Invoke-HelperRequest click ($cover + $point) stale_frame
+    Invoke-HelperRequest click ($target + @{frameId = $screen.frameId; x = -1; y = 5}) invalid_params
+    Write-Output 'PASS app and window identity, covered client PNG, frame scope and bounds'
+    $previous = Invoke-HelperRequest tree $target
+    $tree = Invoke-HelperRequest tree $target
+    $editor = $tree.elements | Where-Object { $_.role -eq 'Edit' -and !$_.password }
+    $secret = $tree.elements | Where-Object { $_.password }
+    $button = $tree.elements | Where-Object { $_.name -eq 'Apply' }
+    if (!$editor -or !$button -or !$secret -or $secret.name -or
+        ($tree | ConvertTo-Json -Depth 5) -match 'must-never-appear|CUA cover') {
+        throw "Unexpected accessibility data ($($tree.elements.role -join ','))"
+    }
+    $invoke = @{snapshotId = $tree.snapshotId; elementId = $button.id}
+    Invoke-HelperRequest invoke ($target + @{snapshotId = $previous.snapshotId; elementId = $button.id}) stale_snapshot
+    Invoke-HelperRequest invoke ($cover + $invoke) stale_snapshot
+    Invoke-HelperRequest setValue ($target + @{snapshotId = $tree.snapshotId; elementId = $secret.id; value = 'x'}) protected_element
+    Invoke-HelperRequest setValue ($target + @{snapshotId = $tree.snapshotId; elementId = $editor.id; value = 'fixture-test'})
+    Invoke-HelperRequest invoke ($target + $invoke)
+    $null = Find-FixtureWindow 'Applied 1 fixture-test'
+    Invoke-HelperRequest click ($target + $point) stale_frame
+    Write-Output 'PASS UIA setValue and invoke confirmed from actual window title, password redaction and stale token checks'
+    $screen = Test-FixtureImage $target Lime
+    Invoke-HelperRequest scroll ($target + @{x = 16; y = 186; delta = 120; frameId = $screen.frameId})
+    $null = Find-FixtureWindow 'Wheel 120'
+    $screen = Test-FixtureImage $target Lime
+    Invoke-HelperRequest click ($target + @{x = [int]($screen.width * 0.15); y = [int]($screen.height * 0.48); frameId = $screen.frameId})
+    $null = Find-FixtureWindow 'Applied 2 fixture-test'
+    Invoke-HelperRequest pressKey ($target + @{key = 'A'; modifiers = @('Ctrl')}) unsupported
+    Write-Output 'PASS targeted wheel, click, unsupported modifier rejection'
+    Invoke-HelperRequest typeText ($target + @{text = [string][char]0x4e2d})
+    $null = Find-FixtureWindow "Character 20013"
+    Invoke-HelperRequest pressKey ($target + @{key = "K"; modifiers = @()})
+    $null = Find-FixtureWindow "Key K"
+    Write-Output "PASS focused text and key messages"
+    $fixture.Kill()
+    $fixture.WaitForExit()
+    Invoke-HelperRequest tree $target stale_window
+    Write-Output 'PASS process exit invalidates prior target'
+
+    $framework = Split-Path -Parent $compiler
+    $references = @('WindowsBase.dll','PresentationCore.dll','PresentationFramework.dll','UIAutomationTypes.dll') |
+        ForEach-Object { '/reference:' + (Join-Path $framework "WPF\$_") }
+    & $compiler /nologo /target:winexe /platform:x64 /reference:System.Xaml.dll @references "/out:$wpfExe" (Join-Path $PSScriptRoot 'WpfFixture.cs')
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to build WPF fixture' }
+    $wpf = Start-Process -FilePath $wpfExe -PassThru
+    $app = @{appId = $wpfExe}
+    $target = $app + @{windowId = (Find-FixtureWindow 'CUA WPF').id}
+    for ($i = 0; $i -lt 25; $i++) {
+        $tree = Invoke-HelperRequest tree $target
+        $editor = $tree.elements | Where-Object { $_.role -eq 'Edit' -and $_.name -eq 'WPF editor' }
+        $locked = $tree.elements | Where-Object { $_.role -eq 'Edit' -and $_.name -eq 'WPF read only' }
+        $apply = $tree.elements | Where-Object { $_.role -eq 'Button' -and $_.name -eq 'WPF apply' }
+        if ($editor -and $locked -and $apply) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    if (!$editor -or !$locked -or !$apply) { throw 'Incomplete WPF accessibility tree' }
+    $binding = $target + @{snapshotId = $tree.snapshotId}
+    Invoke-HelperRequest setValue ($binding + @{elementId = $locked.id; value = 'x'}) read_only
+    Invoke-HelperRequest setValue ($binding + @{elementId = $editor.id; value = 'fixture-test'})
+    Invoke-HelperRequest invoke ($binding + @{elementId = $apply.id})
+    $null = Find-FixtureWindow 'WPF applied fixture-test'
+    Write-Output 'PASS WPF read-only rejection, UIA setValue and invoke with title readback'
+} finally {
+    if ($wpf) {
+        if (!$wpf.HasExited) { $wpf.Kill(); $wpf.WaitForExit() }
+        $wpf.Dispose()
+    }
+    if (Test-Path -LiteralPath $wpfExe) { Remove-Item -LiteralPath $wpfExe -Force }
+    if ($fixture -and !$fixture.HasExited) { $fixture.Kill(); $fixture.WaitForExit() }
+    if (!$proc.HasExited) {
+        if ($writer) { $writer.Dispose() } else { $proc.StandardInput.Close() }
+        if (!$proc.WaitForExit(1500)) { $proc.Kill(); $proc.WaitForExit() }
+    }
+    $proc.Dispose()
+    if ($fixture) { $fixture.Dispose() }
+    Remove-Item -LiteralPath $fixtureExe -Force
+}

@@ -1,0 +1,15 @@
+node_modules/
+dist/
+out/
+bin/
+*.zip
+*.log
+*.tmp
+.DS_Store
+__pycache__/
+.venv/
+.build/
+*.user
+*.exe
+*.pdb
+.env*

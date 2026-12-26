@@ -1,0 +1,194 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+
+internal static partial class Program
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect { public int Left, Top, Right, Bottom; }
+
+    private delegate bool EnumProc(IntPtr hwnd, IntPtr data);
+    [DllImport("user32")] private static extern bool EnumWindows(EnumProc callback, IntPtr data);
+    [DllImport("user32")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32")] private static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32")] private static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int size);
+    [DllImport("user32", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder text, int size);
+    [DllImport("dwmapi")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int data, int size);
+    [DllImport("kernel32")] private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32")] private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32")] private static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+    [DllImport("kernel32", CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder image, ref int size);
+    [DllImport("kernel32")] private static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
+
+    [DllImport("user32")] private static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+    [DllImport("user32")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32")] private static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32")] private static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32")] private static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
+
+    private static void EnableDpiAwareness()
+    {
+        var perMonitorV2 = new IntPtr(-4);
+        if (!SetProcessDpiAwarenessContext(perMonitorV2) &&
+            SetThreadDpiAwarenessContext(perMonitorV2) == IntPtr.Zero)
+            throw new InvalidOperationException("Per-monitor V2 DPI awareness required.");
+    }
+
+    private sealed class Target
+    {
+        internal string Id;
+        internal IntPtr Hwnd;
+        internal string App, ClassName;
+        internal uint Pid, Thread;
+        internal long StartTime;
+
+        internal void Check()
+        {
+            Target live = Identify(Hwnd);
+            if (live == null || live.Pid != Pid || live.Thread != Thread || live.StartTime != StartTime ||
+                live.ClassName != ClassName || live.App != App) throw Stale();
+            if (IsIconic(Hwnd)) throw new Failure("minimized", "Restore the target window first.");
+        }
+    }
+
+    private static Failure Stale() { return new Failure("stale_window", "Refresh the application's windows."); }
+
+    private static Target Identify(IntPtr hwnd)
+    {
+        int cloaked;
+        const uint GA_ROOT = 2, PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        if (!IsWindowVisible(hwnd) || GetAncestor(hwnd, GA_ROOT) != hwnd ||
+            DwmGetWindowAttribute(hwnd, 14, out cloaked, 4) != 0 || cloaked != 0) return null;
+        uint pid;
+        uint thread = GetWindowThreadProcessId(hwnd, out pid);
+        if (thread == 0) return null;
+        var name = new StringBuilder(256);
+        if (GetClassName(hwnd, name, name.Capacity) == 0) return null;
+        string className = name.ToString();
+        if (className == "Progman" || className == "WorkerW" || className == "Shell_TrayWnd" ||
+            className == "Shell_SecondaryTrayWnd") return null;
+
+        IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (process == IntPtr.Zero) return null;
+        try
+        {
+            int length = 1024;
+            var path = new StringBuilder(length);
+            long start, exit, kernel, user;
+            uint code;
+            if (!QueryFullProcessImageName(process, 0, path, ref length))
+            {
+                length = 32768;
+                path = new StringBuilder(length);
+                if (!QueryFullProcessImageName(process, 0, path, ref length)) return null;
+            }
+            if (!GetProcessTimes(process, out start, out exit, out kernel, out user) ||
+                !GetExitCodeProcess(process, out code) || code != 259) return null; // STILL_ACTIVE
+            return new Target { App = path.ToString(), StartTime = start, Pid = pid,
+                Thread = thread, ClassName = className, Hwnd = hwnd };
+        }
+        finally { CloseHandle(process); }
+    }
+
+    // Never accept a caller-supplied HWND. Retain a bounded set of helper-local bindings.
+    private static readonly Dictionary<string, Target> windows = new Dictionary<string, Target>();
+    private static readonly Queue<string> order = new Queue<string>();
+
+    private static object Enumerate(string app)
+    {
+        var seen = new HashSet<string>();
+        var result = new List<object>();
+        bool completed = EnumWindows(delegate(IntPtr hwnd, IntPtr ignored) {
+            var target = Identify(hwnd);
+            if (target == null) return true;
+            if (app == null)
+            {
+                if (seen.Add(target.App))
+                    result.Add(new { id = target.App, name = Path.GetFileNameWithoutExtension(target.App) });
+            }
+            else if (app == target.App)
+            {
+                var title = new StringBuilder(1024);
+                GetWindowText(hwnd, title, title.Capacity);
+                target.Id = Token();
+                if (order.Count >= 1024) windows.Remove(order.Dequeue());
+                order.Enqueue(target.Id);
+                windows.Add(target.Id, target);
+                result.Add(new { id = target.Id, title = title.ToString(), minimized = IsIconic(hwnd) });
+            }
+            return result.Count < 512;
+        }, IntPtr.Zero);
+        if (!completed && result.Count < 512) throw new Failure("enumeration_failed", "Window enumeration failed.");
+        return result;
+    }
+
+    private static Target Resolve(string app, string id)
+    {
+        Target target;
+        if (!windows.TryGetValue(id, out target) || target.App != app) throw Stale();
+        target.Check();
+        return target;
+    }
+
+    private sealed class Frame
+    {
+        internal readonly string Id = Token();
+        internal Target Owner;
+        internal int Width, Height;
+        internal uint Dpi;
+
+        internal void Check(Target target)
+        {
+            Rect rect;
+            if (Owner != target || !GetClientRect(target.Hwnd, out rect) || rect.Right != Width ||
+                rect.Bottom != Height || GetDpiForWindow(target.Hwnd) != Dpi) throw StaleFrame();
+        }
+    }
+
+    private static Frame frame;
+    private static Failure StaleFrame() { return new Failure("stale_frame", "Take a new screenshot before pointing."); }
+
+    private static object Screenshot(Target target)
+    {
+        frame = null;
+        Rect rect;
+        uint dpi = GetDpiForWindow(target.Hwnd);
+        if (!GetClientRect(target.Hwnd, out rect) || dpi == 0 || rect.Right < 1 || rect.Bottom < 1 ||
+            (long)rect.Right * rect.Bottom > 12000000 || rect.Right > 32767 || rect.Bottom > 32767)
+            throw new Failure("unsupported_size", "Invalid client size or more than 12 megapixels.");
+        var next = new Frame { Owner = target, Width = rect.Right, Height = rect.Bottom, Dpi = dpi };
+        using (var image = new Bitmap(next.Width, next.Height, PixelFormat.Format24bppRgb))
+        using (var stream = new MemoryStream())
+        {
+            // Ask only this HWND to paint its client. Never fall back to desktop capture.
+            using (var graphics = Graphics.FromImage(image))
+            {
+                graphics.Clear(Color.Black);
+                var dc = graphics.GetHdc();
+                try
+                {
+                    target.Check();
+                    if (!PrintWindow(target.Hwnd, dc, 1 | 2)) // PW_CLIENTONLY | PW_RENDERFULLCONTENT
+                        throw new Failure("capture_failed", "The target could not render its client.");
+                }
+                finally { graphics.ReleaseHdc(dc); }
+            }
+            target.Check();
+            next.Check(target);
+            image.Save(stream, ImageFormat.Png);
+            // Leave room for JSON metadata inside the host's 16 MiB line limit.
+            if ((stream.Length + 2) / 3 * 4 > 15 * 1024 * 1024)
+                throw new Failure("image_too_large", "PNG exceeds the inline limit. Resize the window.");
+            frame = next;
+            return new { data = Convert.ToBase64String(stream.GetBuffer(), 0, (int)stream.Length),
+                mimeType = "image/png", width = next.Width, height = next.Height, frameId = next.Id };
+        }
+    }
+}

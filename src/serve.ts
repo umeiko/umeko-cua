@@ -1,0 +1,79 @@
+import { randomUUID } from "node:crypto";
+import { readLines } from "./native.js";
+import { Session } from "./session.js";
+import { Consent, CuaError, reason } from "./protocol.js";
+
+export function serve() {
+  const send = (message: unknown) =>
+    process.stdout.write(JSON.stringify(message) + "\n");
+  const waiting = new Map<string, (allow: boolean) => void>();
+  const session = new Session(
+    (app, signal) =>
+      new Promise<boolean>((resolve) => {
+        const requestId = randomUUID();
+        const abort = () => finish(false);
+        function finish(allow: boolean) {
+          waiting.delete(requestId);
+          signal.removeEventListener("abort", abort);
+          resolve(allow);
+        }
+        waiting.set(requestId, finish);
+        signal.addEventListener("abort", abort, { once: true });
+        send({
+          method: "approval",
+          params: { requestId, appId: app.id, name: app.name },
+        });
+      }),
+  );
+  let stopped = false;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    session.cancel();
+    try {
+      session.reset();
+    } catch {
+      /* current run resets itself */
+    }
+    process.stdin.destroy();
+  };
+  const receive = async (line: string) => {
+    let id: unknown = null;
+    try {
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        throw new CuaError("invalid_message", "Expected a JSON object");
+      }
+      if (msg?.method === "approvalResult") {
+        const parsed = Consent.safeParse(msg.params);
+        if (parsed.success)
+          waiting.get(parsed.data.requestId)?.(parsed.data.allowed);
+        return;
+      }
+      if (!Number.isSafeInteger(msg?.id))
+        throw new CuaError("invalid_id", "Expected an integer id");
+      id = msg.id;
+      if (msg.method !== "run" && msg.method !== "reset")
+        throw new CuaError("unknown_method", "Use run or reset");
+      const result =
+        msg.method === "reset"
+          ? session.reset()
+          : await session.run(msg.params);
+      if (Buffer.byteLength(JSON.stringify(result)) > 11 * 1024 * 1024)
+        throw new CuaError(
+          "output_limit",
+          "Observation too large for Desktop. Inspect fewer values or use the accessibility tree.",
+        );
+      if (!stopped) send({ id, result });
+    } catch (error) {
+      if (!stopped) send({ id, error: reason(error) });
+    }
+  };
+  process.stdin.once("end", stop);
+  process.stdout.once("error", stop);
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
+  readLines(process.stdin, 1024 * 1024, (line) => void receive(line), stop);
+}

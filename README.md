@@ -1,0 +1,66 @@
+# Umeko CUA
+
+在 Umeko Desktop 或 MCP 客户端中，用 JavaScript 操作经用户批准的本机应用。项目处于开发预览期，尚未发布稳定包。
+
+## 快速开始
+
+使用 Node.js 22.12 以上版本，推荐 Node 24。在目标平台安装编译依赖后，从仓库根目录执行以下命令。
+
+```sh
+npm ci --ignore-scripts
+npm test
+npm run build:native
+node dist/cli.js --help
+```
+
+| 系统 | 依赖 | 当前范围 |
+|---|---|---|
+| [Windows x64](native/windows/README.md) | .NET Framework 4.x、交互桌面 | UIA 控件树、设值、调用、窗口截图、定向键鼠消息 |
+| [macOS](native/macos/README.md) | Xcode Command Line Tools、辅助功能授权 | Swift AX 控件树、设值和调用，待 Mac 编译及真机验收 |
+| [Linux](native/linux/README.md) | 系统 Python 3、PyGObject、AT-SPI 2、桌面 D-Bus | 可访问的控件树、可编辑文本与默认动作。已在 Debian 12 + Xvfb + GTK 3 验证 |
+
+### 连接 Umeko Desktop
+
+需要带 `computer_use` 适配器的 Desktop 源码或构建。在启动 Desktop 之前，将进程环境中的 `UMEKO_CUA_ENTRY` 指向本项目编译出的 `dist/cli.js` 绝对路径。只使用自己审查或构建的引擎。用本机普通主聊天发起操作，在首次读取目标应用的窗口前确认授权。预览版尚未登记到在线能力目录。
+
+### 连接 MCP
+
+客户端需支持表单式 elicitation。使用本机 Node 的绝对路径作为 command，args 填入编译后入口的绝对路径和 `mcp`。缺少确认能力时会拒绝读取窗口。
+
+```json
+{"mcpServers":{"umeko-cua":{"command":"/absolute/path/to/node","args":["/absolute/path/to/umeko-cua/dist/cli.js","mcp"]}}}
+```
+
+通过 `cua_get_api_reference` 查询用法，`cua_run_code` 执行，`cua_reset` 清空授权与脚本上下文。每个连接只服务一个会话，不要跨用户或会话复用引擎。
+
+### 操作示例
+
+```js
+inspect(await cua.listApps())
+```
+
+再选择测试应用，并在用户确认后读取控件。
+
+```js
+const app = await cua.getApp("Fixture")
+const win = await app.getWindow()
+inspect(await win.tree())
+```
+
+```js
+const button = await win.find({ name: "Apply" })
+await button.invoke()
+inspect(await win.tree())
+```
+
+更多示例见 [Computer Use Skill](skills/computer-use/SKILL.md)。模型返回的是 JavaScript，不需要在每次调用时启动单独的脚本解释器。引擎使用 QuickJS WASM，正常完成的单元会保留顶层变量。脚本没有 Node 文件、网络、子进程或模块接口。授权、目标校验和超时在宿主侧处理。允许操作应用也可能间接影响该应用能访问的文件、网络或账号，预览时请使用专门的测试应用。截图可能包含敏感内容，只有需要时才请求。
+
+## 开发与交接
+
+- [协议与生命周期](docs/protocol.md)
+- [并行开发分工与验收清单](docs/handoff.md)
+- [测试与构建工作流](.github/workflows/ci.yml)
+
+`npm run bundle -- <新目录>` 从已安装的锁定依赖、当前平台原生程序和编译输出生成离线目录。包含 `capability.json` 和引擎入口，仍需宿主 Node。Linux 还需要系统 AT-SPI 绑定。该命令不会签名、上传或修改 Desktop 目录。
+
+本仓库采用 MIT 许可证。接口设计参考 [DeepSeek Harness Computer Use](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.4.0-alpha.2/packages/computer-use)。平台实现独立编写。第三方依赖按各自许可证分发。
