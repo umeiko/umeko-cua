@@ -46,7 +46,74 @@ struct Observation {
     let entries: [String: AXUIElement]
 }
 
+private struct Frame {
+    let token = UUID().uuidString
+    let created = ProcessInfo.processInfo.systemUptime
+    let key: String
+    let number: CGWindowID
+    let rect: CGRect
+    let title: String
+    let image: CGImage
+
+    func point(_ x: Int, _ y: Int) throws -> CGPoint {
+        guard x >= 0, y >= 0, x < image.width, y < image.height else {
+            throw Failure("invalid_params","Outside screenshot")
+        }
+        return CGPoint(x:rect.minX + (CGFloat(x)+0.5)*rect.width/CGFloat(image.width),
+                       y:rect.minY + (CGFloat(y)+0.5)*rect.height/CGFloat(image.height))
+    }
+
+    func patch(_ x:Int,_ y:Int) -> Data? {
+        let region = CGRect(x:x-14,y:y-14,width:29,height:29)
+            .intersection(CGRect(x:0,y:0,width:image.width,height:image.height))
+        guard let part = image.cropping(to:region) else { return nil }
+        return NSBitmapImageRep(cgImage:part).representation(using:.png,properties:[:])
+    }
+}
+
+func boundsOf(_ ax:AXUIElement) -> CGRect? {
+    var p = CGPoint.zero
+    var s = CGSize.zero
+    guard let pos = attribute(ax,kAXPositionAttribute), CFGetTypeID(pos) == AXValueGetTypeID(),
+          let dim = attribute(ax,kAXSizeAttribute), CFGetTypeID(dim) == AXValueGetTypeID(),
+          AXValueGetValue(pos as! AXValue,.cgPoint,&p), AXValueGetValue(dim as! AXValue,.cgSize,&s),
+          s.width > 0, s.height > 0 else { return nil }
+    return CGRect(origin:p,size:s)
+}
+
+private func hit(_ target:Target,_ point:CGPoint, system:Bool = false) throws -> AXUIElement {
+    let pid = target.app.processIdentifier
+    let root = system ? AXUIElementCreateSystemWide() : AXUIElementCreateApplication(pid)
+    var found: AXUIElement?
+    var owner: pid_t = 0
+    let blocked = Failure("unavailable","Cannot verify a safe target in the selected window.")
+    guard AXUIElementCopyElementAtPosition(root,Float(point.x),Float(point.y),&found) == .success,
+          let item = found, AXUIElementGetPid(item,&owner) == .success, owner == pid,
+          let window = attribute(item,kAXWindowAttribute), CFEqual(window,target.window),
+          attribute(item,kAXEnabledAttribute) as? Bool != false else { throw blocked }
+    var node = item
+    for _ in 0..<32 {
+        let role = text(node,kAXRoleAttribute)
+        guard !role.isEmpty, !["AXTextField","AXTextArea","AXComboBox"].contains(role),
+              text(node,kAXSubroleAttribute) != "AXSecureTextField",
+              attribute(node,"AXProtectedContent") as? Bool != true else { throw blocked }
+        if same(node,target.window) { return item }
+        guard let parent = attribute(node,kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID() else { throw blocked }
+        node = parent as! AXUIElement
+    }
+    throw blocked
+}
+
+private func canPress(_ item:AXUIElement) -> Bool {
+    var actions: CFArray?
+    return AXUIElementCopyActionNames(item,&actions) == .success &&
+        (actions as? [String])?.contains(kAXPressAction as String) == true
+}
+
 final class Desktop {
+    private let indicator = Indicator()
+    private var frame: Frame?
+
     private var windows: [String: Target] = [:]
     private var snapshot: Observation?
 
@@ -128,7 +195,7 @@ final class Desktop {
     }
 
     @available(macOS 14.0, *)
-    private func capture(_ target: Target) throws -> Object {
+    private func capture(_ target: Target, _ key:String) throws -> Frame {
         let unavailable = Failure("unavailable", "Cannot verify this single window. Observe again.")
         let denied = Failure("permission_required", "Grant Screen Recording to the host/helper, then restart it.")
         // A command-line helper has no AppKit run loop to initialize CoreGraphics.
@@ -197,19 +264,63 @@ final class Desktop {
         let (after, updated) = try resolve()
         guard window.windowID == after.windowID, window.frame == after.frame,
               window.title == after.title, filter.pointPixelScale == updated.pointPixelScale,
-              image.width == config.width, image.height == config.height,
-              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
-              png.count <= 7500000 else { throw unavailable }
-        return ["frameId": UUID().uuidString, "width": image.width, "height": image.height,
-                "mimeType": "image/png", "data": png.base64EncodedString()]
+              image.width == config.width, image.height == config.height else { throw unavailable }
+        return Frame(key:key, number:window.windowID, rect:window.frame, title:window.title ?? "", image:image)
+    }
+
+    @available(macOS 14.0, *)
+    private func click(_ target: Target, _ key:String, _ params:Object) throws -> Object {
+        let stale = Failure("stale_frame","Take a new screenshot. Do not replay input.")
+        let saved = frame
+        frame = nil
+        snapshot = nil
+        guard let old = saved, old.key == key, old.token == (params["frameId"] as? String),
+              let x = params["x"] as? Int, let y = params["y"] as? Int,
+              ProcessInfo.processInfo.systemUptime-old.created < 60 else { throw stale }
+        let p = try old.point(x,y)
+        let item = try hit(target,p)
+        let press = canPress(item)
+        let front = { target.app.isActive && attribute(target.window,kAXMainAttribute) as? Bool == true }
+        if !press {
+            guard front(), same(try hit(target,p,system:true),item) else {
+                throw Failure("foreground_required","Ask the user to bring the selected window forward, then take a new screenshot.")
+            }
+        }
+        try indicator.show(old.rect,point:p,title:press ? "正在点击控件" : "向当前窗口发送一次点击",ask:!press)
+        let now = try capture(target,key)
+        guard old.number == now.number, old.title == now.title, old.rect == now.rect,
+              old.image.width == now.image.width, old.image.height == now.image.height,
+              let before = old.patch(x,y), before == now.patch(x,y),
+              ProcessInfo.processInfo.systemUptime-old.created < 60,
+              same(try hit(target,p),item), canPress(item) == press else { throw stale }
+        if press {
+            guard AXUIElementPerformAction(item,kAXPressAction as CFString) == .success else {
+                throw Failure("uncertain","Check the control before retrying.")
+            }
+            return ["dispatched":true,"via":"AXPress"]
+        }
+        // Explicit one-shot permission. Never post to the global event stream.
+        let pid = target.app.processIdentifier
+        guard front(), same(try hit(target,p,system:true),item),
+              !CGEventSource.buttonState(.combinedSessionState,button:.left),
+              let down = CGEvent(mouseEventSource:nil,mouseType:.leftMouseDown,mouseCursorPosition:p,mouseButton:.left),
+              let up = CGEvent(mouseEventSource:nil,mouseType:.leftMouseUp,mouseCursorPosition:p,mouseButton:.left)
+        else { throw stale }
+        for event in [down,up] {
+            event.flags = []
+            event.setIntegerValueField(.mouseEventClickState,value:1)
+            event.postToPid(pid)
+        }
+        return ["dispatched":true,"via":"process","verify":true]
     }
 
     func request(_ method: String, _ params: Object) throws -> Any {
+        guard !indicator.stopped else { throw Failure("denied","Stopped. Reset this session.") }
         if method == "listApps" {
             return applications().map { (id, app) in ["id":id, "name":app.localizedName ?? id] }
         }
-        guard ["getWindows", "tree", "invoke", "setValue", "screenshot"].contains(method) else {
-            throw Failure("unsupported", "No coordinate or keyboard input backend on macOS.")
+        guard ["getWindows", "tree", "invoke", "setValue", "screenshot", "click"].contains(method) else {
+            throw Failure("unsupported", "No scrolling or keyboard input backend on macOS.")
         }
         let appID = try string(params, "appId")
         guard let app = applications()[appID] else { throw Failure("stale_app", "Select a running application.") }
@@ -228,9 +339,17 @@ final class Desktop {
             throw Failure("stale_window", "Select this application's window again.")
         }
         if method == "tree" { return observe(target, windowID) }
-        if method == "screenshot" {
+        if method == "screenshot" || method == "click" {
             guard #available(macOS 14.0, *) else { throw Failure("unsupported", "Requires macOS 14.") }
-            return try capture(target)
+            if method == "click" { return try click(target,windowID,params) }
+            frame = nil
+            let shot = try capture(target,windowID)
+            guard let png = NSBitmapImageRep(cgImage:shot.image).representation(using:.png,properties:[:]),
+                  png.count <= 7500000 else { throw Failure("unavailable","Window PNG too large.") }
+            try indicator.show(shot.rect,point:nil,title:"正在查看窗口",duration:0.38)
+            frame = shot
+            return ["frameId":shot.token,"width":shot.image.width,"height":shot.image.height,
+                    "mimeType":"image/png","data":png.base64EncodedString()]
         }
         let token = try string(params, "snapshotId")
         let id = try string(params, "elementId")
@@ -244,6 +363,16 @@ final class Desktop {
               text(element, kAXSubroleAttribute) != "AXSecureTextField",
               let owner = attribute(element, kAXWindowAttribute), CFEqual(owner, target.window) else {
             throw Failure("stale_element", "The element is no longer available in this window.")
+        }
+        frame = nil
+        if let rect = boundsOf(target.window) {
+            let point = boundsOf(element).map { CGPoint(x:$0.midX,y:$0.midY) }
+            try indicator.show(rect,point:point,title:method == "invoke" ? "正在操作控件" : "正在填写内容")
+            guard !app.isTerminated, boundsOf(target.window) == rect,
+                  let owner = attribute(element,kAXWindowAttribute), CFEqual(owner,target.window),
+                  text(element,kAXSubroleAttribute) != "AXSecureTextField" else {
+                throw Failure("stale_element","Recheck the window.")
+            }
         }
         let status: AXError
         if method == "invoke" {

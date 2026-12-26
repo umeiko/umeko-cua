@@ -51,7 +51,23 @@ export function compile(source, output) {
         overlay,
       );
     }
-    execFileSync("xcrun", ["swiftc", ...args, source, "-o", output], {
+    const files = [source];
+    if (source.endsWith("main.swift")) {
+      const cursor = join(temp, "Cursor.swift");
+      const asset = (name) =>
+        readFileSync(join(dirname(source), name), "base64");
+      writeFileSync(
+        cursor,
+        `import AppKit
+let cursorArt = CursorArt(
+    arrow: Data(base64Encoded: "${asset("YanamiCursor.svg")}")!,
+    portrait: Data(base64Encoded: "${asset("YanamiPortrait.png")}")!
+)
+`,
+      );
+      files.push(join(dirname(source), "Indicator.swift"), cursor);
+    }
+    execFileSync("xcrun", ["swiftc", ...args, ...files, "-o", output], {
       stdio: "inherit",
     });
   } finally {

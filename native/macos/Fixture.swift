@@ -42,6 +42,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
             while let command = readLine() {
                 DispatchQueue.main.async {
                     switch command {
+                    case "reset": fixture.window.title = "Umeko Fixture"
                     case "close": fixture.window.close()
                     case "minimize": fixture.window.miniaturize(nil)
                     case "restore": fixture.window.deminiaturize(nil)

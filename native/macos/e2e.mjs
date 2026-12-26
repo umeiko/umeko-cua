@@ -126,9 +126,24 @@ async function exercise(appId, size) {
       const png = Buffer.from(frame.data, "base64");
       assert.equal(png.subarray(1, 4).toString(), "PNG");
       assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], expected);
+      return frame.frameId;
     };
-    await capture(size);
-    await capture(await command("resize"));
+    const scale = size[0] / 320;
+    const click = (frameId, height = 36, x = 95) =>
+      request("click", { ...target, frameId, x: Math.round(x * scale), y: size[1] - Math.round(height * scale) });
+    await command("reset");
+    const buttonFrame = await capture(size);
+    assert.equal((await click(buttonFrame)).via, "AXPress");
+    await delay(200);
+    assert.equal((await tree()).elements[0].name, "Applied");
+    await assert.rejects(click(buttonFrame), {code:"stale_frame"});
+    await assert.rejects(click(await capture(size), 82), {code:"unavailable"});
+    await assert.rejects(click(await capture(size), 36, 320), {code:"invalid_params"});
+    const beforeResize = await capture(size);
+    const resized = await command("resize");
+    await assert.rejects(click(beforeResize));
+    console.log("PASS pixel click title readback, replay, secure field, bounds and resize rejection");
+    await capture(resized);
     await command("minimize");
     await assert.rejects(request("screenshot", target), (e) =>
       ["stale_window", "unavailable"].includes(e.code),
