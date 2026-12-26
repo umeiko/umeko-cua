@@ -21,10 +21,12 @@ const native = {
   darwin: "umeko-cua-macos",
   linux: "umeko-cua-linux.py",
 }[process.platform];
+const x11 = process.platform === "linux" ? "bin/umeko-cua-x11.so" : null;
 if (
   !native ||
   !existsSync(join(root, "dist", "cli.js")) ||
-  !existsSync(join(root, "bin", native))
+  !existsSync(join(root, "bin", native)) ||
+  (x11 && !existsSync(join(root, x11)))
 )
   throw new Error("Run npm run build and npm run build:native first.");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -72,6 +74,21 @@ const info = {
   helperSha256: createHash("sha256").update(readFileSync(helper)).digest("hex"),
   libraries,
 };
+if (x11) {
+  for (const file of ["native/linux/README.md", "docs/protocol.md"]) {
+    mkdirSync(dirname(join(target, file)), { recursive: true });
+    copyFileSync(join(root, file), join(target, file));
+  }
+  const notice = "licenses/libXRes.txt";
+  mkdirSync(join(target, "licenses"));
+  copyFileSync(join(root, "native/linux/libXRes.txt"), join(target, notice));
+  copyFileSync(join(root, x11), join(target, x11));
+  const binary = readFileSync(join(target, x11));
+  info.x11 = x11;
+  info.x11Bytes = binary.length;
+  info.x11Sha256 = createHash("sha256").update(binary).digest("hex");
+  info.x11License = notice;
+}
 writeFileSync(
   join(target, "capability.json"),
   JSON.stringify(info, null, 2) + "\n",

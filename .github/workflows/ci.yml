@@ -24,15 +24,20 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm test
-      - name: Install Linux fixture and accessibility bindings
+      - name: Install Linux build, accessibility and fixture dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-pyqt5 python3-gi gir1.2-atspi-2.0 gir1.2-gtk-3.0 at-spi2-core libatk-adaptor dbus-x11 xvfb xauth
+          sudo apt-get install -y g++ pkg-config libx11-dev libxext-dev libxcomposite-dev \
+            libxfixes-dev libxres-dev libpng-dev python3-pyqt5 python3-pil python3-gi \
+            gir1.2-atspi-2.0 gir1.2-gtk-3.0 at-spi2-core libatk-adaptor dbus-x11 \
+            xvfb xauth x11-utils openbox
       - run: npm run build:native
+      # D-Bus activates AT-SPI services with the environment it inherited.
+      # Start Xvfb first so they receive its DISPLAY and XAUTHORITY.
       - name: GTK and AT-SPI on an isolated display
         if: runner.os == 'Linux'
-        run: dbus-run-session -- xvfb-run -a /usr/bin/python3 native/linux/smoke.py
+        run: xvfb-run -a dbus-run-session -- /usr/bin/python3 native/linux/smoke.py
         env:
           GTK_MODULES: gail:atk-bridge
           NO_AT_BRIDGE: '0'
@@ -41,7 +46,7 @@ jobs:
         run: /usr/bin/python3 -B native/linux/test_adapter.py
       - name: Qt and AT-SPI on an isolated display
         if: runner.os == 'Linux'
-        run: dbus-run-session -- xvfb-run -a /usr/bin/python3 native/linux/smoke.py --qt
+        run: xvfb-run -a dbus-run-session -- /usr/bin/python3 native/linux/smoke.py --qt
         env:
           QT_LINUX_ACCESSIBILITY_ALWAYS_ON: '1'
       - name: macOS protocol with no UI actions
@@ -57,4 +62,25 @@ jobs:
       - run: npm run bundle -- out/check
       - run: node out/check/dist/cli.js --help
       - run: node scripts/check-bundle.mjs out/check
+      - name: Packaged Linux engine against GTK and Qt
+        if: runner.os == 'Linux'
+        env:
+          XDG_SESSION_TYPE: x11
+          GTK_MODULES: gail:atk-bridge
+          NO_AT_BRIDGE: '0'
+        run: |
+          xvfb-run -a dbus-run-session -- bash -eu <<'SH'
+          openbox --sm-disable &
+          wm=$!
+          trap 'kill "$wm" 2>/dev/null || true' EXIT
+          for i in {1..50}; do
+            xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id' && break
+            sleep 0.1
+          done
+          xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id'
+          /usr/bin/python3 native/linux/desktop_e2e.py \
+            --cli out/check/dist/cli.js --output out/desktop-test
+          /usr/bin/python3 native/linux/qt_e2e.py \
+            --cli out/check/dist/cli.js --output out/qt-test
+          SH
       - run: python scripts/archive.py out/check out/packages

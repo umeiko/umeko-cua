@@ -26,17 +26,44 @@ switch (process.platform) {
       join(out, "umeko-cua-macos"),
     );
     break;
-  case "linux":
+  case "linux": {
     run("/usr/bin/python3", [
       "-I",
       "-c",
       "import gi; gi.require_version('Atspi','2.0'); from gi.repository import Atspi",
+    ]);
+    const flags = execFileSync(
+      "pkg-config",
+      ["--cflags", "--libs", "x11", "xcomposite", "xfixes", "libpng"],
+      { encoding: "utf8" },
+    )
+      .trim()
+      .split(/\s+/);
+    run(process.env.CXX || "c++", [
+      "-std=c++17",
+      "-shared",
+      "-fPIC",
+      "-O2",
+      "-Wl,-z,defs",
+      "native/linux/capture.cpp",
+      "native/linux/x11.cpp",
+      ...flags,
+      // Some X11 desktops lack libXRes.so. Link just the XRes client
+      // statically and ship its copyright notice in the Linux bundle.
+      "-Wl,-Bstatic",
+      "-lXRes",
+      "-Wl,-Bdynamic",
+      "-lXext",
+      "-lX11",
+      "-o",
+      join(out, "umeko-cua-x11.so"),
     ]);
     copyFileSync(
       join(base, "native/linux/umeko_cua.py"),
       join(out, "umeko-cua-linux.py"),
     );
     break;
+  }
   default:
     throw Error("No native helper on this OS");
 }

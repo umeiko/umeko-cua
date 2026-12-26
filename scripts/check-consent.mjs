@@ -44,6 +44,22 @@ export async function checkConsent(appId, entry = resolve("dist/cli.js")) {
     { name: "consent-check", version: "1" },
     { capabilities: { elicitation: { form: {} } } },
   );
+  // The SDK strips display and D-Bus variables by default. Keep this client
+  // in the fixture's session without forwarding unrelated credentials.
+  const env = {};
+  if (process.platform === "linux") {
+    for (const name of [
+      "DISPLAY",
+      "XAUTHORITY",
+      "XDG_RUNTIME_DIR",
+      "XDG_SESSION_TYPE",
+      "DBUS_SESSION_BUS_ADDRESS",
+      "AT_SPI_BUS_ADDRESS",
+      "WAYLAND_DISPLAY",
+    ]) {
+      if (process.env[name]) env[name] = process.env[name];
+    }
+  }
   let prompts = 0;
   client.setRequestHandler(ElicitRequestSchema, async ({ params }) => {
     prompts++;
@@ -56,6 +72,7 @@ export async function checkConsent(appId, entry = resolve("dist/cli.js")) {
       new StdioClientTransport({
         command: process.execPath,
         args: [entry, "mcp"],
+        env,
       }),
     );
     const result = await client.callTool({

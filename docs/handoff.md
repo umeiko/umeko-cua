@@ -2,6 +2,7 @@
 
 ## 本轮验证记录
 
+- Debian 13 x86_64 的真实 MATE/X11 桌面通过 GTK 3、Qt 5 隔离测试窗口验收脚本。另在 Xvfb 及无头 Weston 会话验证。Linux 能力、测试与依赖见 [Linux 记录](../native/linux/README.md)。
 - macOS 26.5.1 arm64 真机的构建、进程身份和授权测试通过。系统返回的测试窗口角色异常，已拒绝访问。详见 [Mac 记录](../native/macos/README.md)。
 - [Windows Server 2022 x64 CI](https://github.com/umeiko/umeko-cua/actions/runs/51933375325/job/160567265509) 在一次性 WinForms 和 WPF 应用通过了 UIA、遮挡截图、定向消息、只读拒写、超时退出和重新授权检查。未覆盖项见 [Windows 记录](../native/windows/README.md)。
 - [Ubuntu 24.04 x64 CI](https://github.com/umeiko/umeko-cua/actions/runs/51933375325/job/160567265081) 通过 6 项模拟测试和隔离 Xvfb 会话的 GTK 3、Qt 5 授权及操作回读。详见 [Linux 记录](../native/linux/README.md)。
@@ -21,7 +22,7 @@
 
 负责 `native/linux/`。先跑 [独立会话测试](../native/linux/README.md)。Debian 12 的 GTK 3 窗口已验证 tree、setValue、invoke 和标题回读。继续在真实 GNOME / KDE 下验证 Wayland 与 X11 的权限与 Qt 客户端，覆盖应用退出、无障碍未开启和输入框不可编辑等情况。
 
-后续将截图和输入拆开验证。优先评估 XDG Desktop Portal 的用户选择、授权撤回及 PipeWire 采集流程。需要证明用户所选窗口与请求目标一致，无法确认时停止。记录系统依赖打包方案。
+X11 已加入单窗口截图和定向输入。Wayland 保留 AT-SPI 控件路径。优先评估 XDG Desktop Portal 的用户选择、授权撤回及 PipeWire 采集流程。需要证明用户所选窗口与请求目标一致，无法确认时停止。记录系统依赖打包方案。
 
 ## 任务 C · Windows 和共享层
 

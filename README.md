@@ -17,7 +17,7 @@ node dist/cli.js --help
 |---|---|---|
 | [Windows x64](native/windows/README.md) | .NET Framework 4.x、交互桌面 | UIA 控件树、设值、调用、窗口截图、定向键鼠消息 |
 | [macOS](native/macos/README.md) | Xcode Command Line Tools、辅助功能授权 | Swift AX 控件树、设值、调用和 macOS 14+ 单窗口截图，已在 Apple Silicon 编译。权限和验收范围见平台说明 |
-| [Linux](native/linux/README.md) | 系统 Python 3、PyGObject、AT-SPI 2、桌面 D-Bus | 可访问的控件树、可编辑文本与默认动作。已在 Debian 12 + Xvfb + GTK 3 验证 |
+| [Linux](native/linux/README.md) | 系统 Python 3、PyGObject、AT-SPI 2、会话 D-Bus，构建另需 C++17 和 X11 开发库 | AT-SPI 控件及文本操作，X11 单窗口截图与定向输入。Qt 滚轮及 Wayland 截图和定向键鼠受限 |
 
 ### 连接 Umeko Desktop
 
@@ -61,7 +61,7 @@ inspect(await win.tree())
 - [并行开发分工与验收清单](docs/handoff.md)
 - [测试与构建工作流](.github/workflows/ci.yml)
 
-`npm run bundle -- <新目录>` 从已安装的锁定依赖、当前平台原生程序和编译输出生成离线目录。包含 `capability.json` 和引擎入口，仍需宿主 Node。Linux 还需要系统 AT-SPI 绑定。该命令不会签名、上传或修改 Desktop 目录。
+`npm run bundle -- <新目录>` 从已安装的锁定依赖、当前平台原生程序和编译输出生成离线目录。包含 `capability.json` 和引擎入口，仍需宿主 Node。Linux 运行依赖和支持范围见 [Linux 说明](native/linux/README.md)。该命令不会签名、上传或修改 Desktop 目录。
 
 ### 离线验收和归档
 
