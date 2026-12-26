@@ -1,4 +1,5 @@
 // This probe controls only a unique, temporary executable built from tests/Fixture.cs.
+import { checkConsent } from "./check-consent.mjs";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -80,6 +81,7 @@ try {
     if (reply.text === "true") break;
     await sleep(100);
   }
+  await checkConsent(exe);
   await assert.rejects(run(lookup, false), /denied/);
   await run();
   assert.equal((await run(lookup)).text, "CUA target");

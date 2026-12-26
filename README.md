@@ -16,7 +16,7 @@ node dist/cli.js --help
 | 系统 | 依赖 | 当前范围 |
 |---|---|---|
 | [Windows x64](native/windows/README.md) | .NET Framework 4.x、交互桌面 | UIA 控件树、设值、调用、窗口截图、定向键鼠消息 |
-| [macOS](native/macos/README.md) | Xcode Command Line Tools、辅助功能授权 | Swift AX 控件树、设值和调用，待 Mac 编译及真机验收 |
+| [macOS](native/macos/README.md) | Xcode Command Line Tools、辅助功能授权 | Swift AX 控件树、设值和调用，已在 Apple Silicon 编译。权限和验收范围见平台说明 |
 | [Linux](native/linux/README.md) | 系统 Python 3、PyGObject、AT-SPI 2、桌面 D-Bus | 可访问的控件树、可编辑文本与默认动作。已在 Debian 12 + Xvfb + GTK 3 验证 |
 
 ### 连接 Umeko Desktop
@@ -62,5 +62,17 @@ inspect(await win.tree())
 - [测试与构建工作流](.github/workflows/ci.yml)
 
 `npm run bundle -- <新目录>` 从已安装的锁定依赖、当前平台原生程序和编译输出生成离线目录。包含 `capability.json` 和引擎入口，仍需宿主 Node。Linux 还需要系统 AT-SPI 绑定。该命令不会签名、上传或修改 Desktop 目录。
+
+### 离线验收和归档
+
+在全新工作区完成上述构建后，用以下命令验证本地能力目录。检查会核对助手的 SHA-256 和长度，分别启动打包后的 Desktop 协议和 MCP 入口，运行无需桌面权限的脚本。它不会启动真实 Desktop 界面或修改其他仓库。
+
+```sh
+npm run bundle -- out/check
+node scripts/check-bundle.mjs out/check
+python3 scripts/archive.py out/check out/packages
+```
+
+归档脚本按名称、版本、操作系统和架构生成不可覆盖的 tar.gz 和 SHA-256 校验文件。相同输入文件、Python 和 zlib 版本下归档顺序、时间、权限和所有者固定。原生编译或签名产生的差异会保留。开发归档仅供本地使用，校验值只对应实际生成的文件。正式发布需要独立版本号和真实资产，再登记目录。不要把本地摘要视为发布凭据。
 
 本仓库采用 MIT 许可证。接口设计参考 [DeepSeek Harness Computer Use](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.4.0-alpha.2/packages/computer-use)。平台实现独立编写。第三方依赖按各自许可证分发。

@@ -15,7 +15,7 @@
 1. `run` 的 id 是整数。脚本默认限时 30 秒，最多 120 秒，包含等待授权的时间。Desktop 端单次脚本上限 64000 字符，serve 端上限 100000 字符。一次最多派发 128 个原生请求。
 2. `listApps` 返回可发现应用的标识和名称，不含窗口标题。应用标识可能包含程序路径。第一次 `getWindows` 触发用户确认，只有相同 requestId 对应的布尔值 true 生效。宿主必须显示可信确认对话框，展示应用标识和授权范围。拒绝、取消或缺失确认能力都不能当成同意。
 3. 通过后的应用授权限当前引擎进程，覆盖该应用的所有窗口。Windows 以可执行路径识别应用，macOS 和 Linux 还包含进程身份。对窗口的每个调用都校验应用和上次返回的窗口集合。重置、取消、脚本超时或会话退出后不复用旧授权。
-4. 返回的 content 为 text 或 image 数组。图片使用 `{"type":"image","data":"base64","mimeType":"image/png"}`。serve 模式将结果限制在 11 MiB。原生服务单行上限 16 MiB。错误结构为 `{"id":1,"error":{"code":"denied","message":"..."}}`。不重放可能已经生效的操作。
+4. 返回的 content 为 text 或 image 数组。图片使用 `{"type":"image","data":"base64","mimeType":"image/png"}`。serve 模式将结果限制在 11 MiB。宿主发往原生助手的每行请求含换行最多 1 MiB，响应行最多 16 MiB。错误结构为 `{"id":1,"error":{"code":"denied","message":"..."}}`。不重放可能已经生效的操作。
 5. MCP 模式使用 `node dist/cli.js mcp`，需支持表单式 elicitation，未提供免确认选项。每个 stdio 连接只绑定一个会话。
 
 ## 引擎与平台助手
@@ -35,7 +35,7 @@
 | typeText | appId, windowId, text | {dispatched:true} |
 | pressKey | appId, windowId, key, modifiers? | {dispatched:true} |
 
-原生响应直接使用 result 或 error，沿用请求的数字 id。窗口标识、快照标识、元素标识全部视为不可解析字符串。坐标基于最近一张该窗口客户区截图的物理像素。操作后重新读取树或截图。原生层不得回退为全桌面截图、真实系统键鼠或自动抢焦点。不支持的操作显式返回 `unsupported`。
+原生响应直接使用 result 或 error，沿用请求的数字 id。窗口标识、快照标识、元素标识全部视为不可解析字符串。坐标基于最近一张该窗口客户区截图的物理像素。宿主在发出任一输入操作前使该窗口的树和截图同时失效。重复使用会收到 stale_snapshot 或 stale_frame。重新枚举窗口时也会清除观察记录。若助手未确认 dispatched 为 true，宿主返回 uncertain。操作后重新读取树、截图或窗口标题来核对预期变化。只可重复观察，不要自动重放操作。原生层不得回退为全桌面截图、真实系统键鼠或自动抢焦点。不支持的操作显式返回 `unsupported`。
 
 ```json
 {"id":1,"method":"listApps","params":{}}
