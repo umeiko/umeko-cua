@@ -1,6 +1,6 @@
 # Umeko CUA
 
-在 Umeko Desktop 或 MCP 客户端中，用 JavaScript 操作经用户批准的本机应用。项目处于开发预览期，尚未发布稳定包。
+在 Umeko Desktop 或 MCP 客户端中，用 JavaScript 操作经用户批准的本机应用。0.0.1 为首个跨平台版本。可独立运行，也可由 Umeko Desktop 的本地能力管理器离线安装。
 
 ## 快速开始
 
