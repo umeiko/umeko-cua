@@ -1,6 +1,6 @@
 # Umeko CUA
 
-在 Umeko Desktop 或 MCP 客户端中，用 JavaScript 操作经用户批准的本机应用。0.0.1 为首个跨平台版本。可独立运行，也可由 Umeko Desktop 的本地能力管理器离线安装。
+在 Umeko Desktop 或 MCP 客户端中，用 JavaScript 操作经用户批准的本机应用。可独立运行，也可由 Umeko Desktop 的本地能力管理器离线安装。
 
 ## 快速开始
 
@@ -16,12 +16,12 @@ node dist/cli.js --help
 | 系统 | 依赖 | 当前范围 |
 |---|---|---|
 | [Windows x64](native/windows/README.md) | .NET Framework 4.8 SDK (x64 TlbImp)、交互桌面 | UIA 控件树、设值、调用、窗口截图、定向键鼠消息 |
-| [macOS](native/macos/README.md) | Xcode Command Line Tools、辅助功能授权 | Swift AX 控件树、设值、调用和 macOS 14+ 单窗口截图，已在 Apple Silicon 编译。权限和验收范围见平台说明 |
+| [macOS](native/macos/README.md) | Xcode Command Line Tools、辅助功能授权 | Swift AX 控件树、设值和调用。macOS 14+ 支持单窗口截图与视觉点击，前台定点点击需要逐次确认。权限和验收范围见平台说明 |
 | [Linux](native/linux/README.md) | 系统 Python 3、PyGObject、AT-SPI 2、会话 D-Bus，构建另需 C++17 和 X11 开发库 | AT-SPI 控件及文本操作，X11 单窗口截图与定向输入。Qt 滚轮及 Wayland 截图和定向键鼠受限 |
 
 ### 连接 Umeko Desktop
 
-需要带 `computer_use` 适配器的 Desktop 源码或构建。在启动 Desktop 之前，将进程环境中的 `UMEKO_CUA_ENTRY` 指向本项目编译出的 `dist/cli.js` 绝对路径。只使用自己审查或构建的引擎。用本机普通主聊天发起操作，在首次读取目标应用的窗口前确认授权。预览版尚未登记到在线能力目录。
+在 Umeko Desktop 设置的「桌面控制」中安装或更新随应用提供的组件，然后新建本机对话。首次访问每个应用前需要确认授权。开发时也可以在启动 Desktop 前，将 `UMEKO_CUA_ENTRY` 指向自己审查或构建的 `dist/cli.js` 绝对路径。
 
 ### 连接 MCP
 
