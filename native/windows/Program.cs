@@ -43,7 +43,9 @@ internal static partial class Program
         {
             case "tree": return Tree(target);
             case "screenshot": return Screenshot(target);
-            case "invoke": case "setValue": AccessibleAction(target, method, p); break;
+            case "invoke": case "setValue": case "toggle": case "select":
+                AccessibleAction(target, method, p);
+                break;
             case "click": case "scroll": Mouse(target, method, p); break;
             case "typeText": case "pressKey": Keyboard(target, method, p); break;
             default: throw new Failure("unknown_method", "Method is not supported.");
@@ -67,6 +69,14 @@ internal static partial class Program
             return new { id, result = Dispatch(Read(request, "method"), p) };
         }
         catch (Failure e) { return new { id, error = new { code = e.Code, message = e.Message } }; }
+        catch (UnauthorizedAccessException)
+        {
+            return new { id, error = new { code = "permission_denied", message = "Windows denied access to the target." } };
+        }
+        catch (ElementNotEnabledException)
+        {
+            return new { id, error = new { code = "disabled", message = "Element is disabled." } };
+        }
         catch (ElementNotAvailableException)
         {
             return new { id, error = new { code = "stale_snapshot", message = "Element disappeared. Refresh the tree." } };

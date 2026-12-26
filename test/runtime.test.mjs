@@ -271,3 +271,23 @@ test("a stalled native action times out without dispatching a queued action", as
   assert.deepEqual(calls, [["listApps", {}]]);
   assert.deepEqual(await run("inspect(1)"), [1]);
 });
+
+test("Windows control actions use the exact snapshot and never synthesize a click", async (t) => {
+  const { run, calls } = setup(t);
+  await run(open);
+  await assert.rejects(run('await win.toggle("a")'), /tree/);
+  await run(
+    'const item=await win.find({name:"Save"}); await item.toggle(); await win.tree(); await win.select("b"); await win.tree(); await win.toggle("a"); await (await win.find({name:"Text"})).select()',
+  );
+  assert.deepEqual(
+    calls.filter(
+      ([method]) => !["listApps", "getWindows", "tree"].includes(method),
+    ),
+    [
+      ["toggle", { ...target, snapshotId: "s1", elementId: "a" }],
+      ["select", { ...target, snapshotId: "s2", elementId: "b" }],
+      ["toggle", { ...target, snapshotId: "s3", elementId: "a" }],
+      ["select", { ...target, snapshotId: "s4", elementId: "b" }],
+    ],
+  );
+});

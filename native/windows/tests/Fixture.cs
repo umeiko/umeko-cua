@@ -38,12 +38,20 @@ internal sealed class Fixture : Form
         var button = new Button { Text = "Apply", Bounds = new Rectangle(20, 105, 160, 40),
             UseVisualStyleBackColor = true };
         int count = 0;
+        // Distinguish a delivered mouse message from an actual button action.
+        button.MouseUp += delegate {
+            if (count == 1) Text = "Button received up without Apply";
+        };
         button.Click += delegate { stallOnPrint = testTimeout; Text = "Applied " + (++count) + " " + editor.Text; };
         KeyPreview = true;
         KeyPress += delegate(object sender, KeyPressEventArgs args) { Text = "Character " + (int)args.KeyChar; };
         KeyDown += delegate(object sender, KeyEventArgs args) { if (args.KeyCode == Keys.K) { Text = "Key K"; args.SuppressKeyPress = true; } };
-        Controls.AddRange(new Control[] { editor, password, button });
+        var option = new CheckBox { Text = "Fixture option", Bounds = new Rectangle(20, 155, 145, 26) };
+        var items = new ListBox { Bounds = new Rectangle(180, 152, 130, 76) };
+        items.Items.AddRange(new object[] { "First item", "Second item" });
+        Controls.AddRange(new Control[] { editor, password, button, option, items });
         var overlay = new Fixture(true);
+        option.CheckedChanged += delegate { overlay.BackColor = option.Checked ? Color.Black : Color.Magenta; };
         MouseWheel += delegate(object sender, MouseEventArgs args) { overlay.Hide(); Text = "Wheel " + args.Delta; };
         Shown += delegate { overlay.Show(this); };
     }

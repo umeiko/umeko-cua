@@ -55,6 +55,8 @@ export const installSdk = String.raw`
         // Always act against the originating snapshot, even after another tree() call.
         const invoke = () => action("invoke", snapshotId, e.id);
         return { ...e, invoke, click: invoke,
+          toggle: () => action("toggle", snapshotId, e.id),
+          select: () => action("select", snapshotId, e.id),
           setValue: value => action("setValue", snapshotId, e.id, value) };
       });
     }
@@ -74,6 +76,8 @@ export const installSdk = String.raw`
     return {
       ...info, tree, getAccessibilityTree: tree, findAll,
       find: async query => unique(await findAll(query), "element"),
+      toggle: id => action("toggle", currentSnapshot, id),
+      select: id => action("select", currentSnapshot, id),
       invoke: id => action("invoke", currentSnapshot, id),
       setValue: (id, value) => action("setValue", currentSnapshot, id, value),
       screenshot, getScreenshot: screenshot,

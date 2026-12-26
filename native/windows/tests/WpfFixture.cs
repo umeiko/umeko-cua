@@ -12,7 +12,7 @@ internal static class WpfFixture
         var panel = new StackPanel();
         var window = new Window {
             ShowActivated = false, ShowInTaskbar = false, Title = "CUA WPF",
-            Content = panel, Width = 320, Height = 180
+            Content = panel, Width = 320, Height = 240
         };
         var editor = new TextBox();
         AutomationProperties.SetName(editor, "WPF editor");
@@ -24,6 +24,11 @@ internal static class WpfFixture
         panel.Children.Add(editor);
         panel.Children.Add(locked);
         panel.Children.Add(apply);
+        panel.Children.Add(new CheckBox { Content = "Fixture option" });
+        var items = new ListBox();
+        items.Items.Add("First item");
+        items.Items.Add("Second item");
+        panel.Children.Add(items);
         new Application().Run(window);
     }
 }

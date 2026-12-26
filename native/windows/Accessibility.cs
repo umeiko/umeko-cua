@@ -28,8 +28,23 @@ internal static partial class Program
             string name = password ? "" : info.Name ?? "";
             if (name.Length > 256) name = name.Substring(0, 256);
             Items.Add(id, element);
-            Rows.Add(new { id, parentId, name, role, enabled = info.IsEnabled, password });
+            var row = new Params {
+                { "id", id }, { "parentId", parentId }, { "name", name }, { "role", role },
+                { "enabled", info.IsEnabled }, { "password", password }
+            };
+            Rows.Add(row);
             if (password) return;
+            // Ignore UIA defaults: an unsupported property is not an observed off/false state.
+            if (Equals(element.GetCachedPropertyValue(AutomationElement.IsTogglePatternAvailableProperty, true), true))
+            {
+                object state = element.GetCachedPropertyValue(TogglePattern.ToggleStateProperty, true);
+                if (state is ToggleState) row["toggleState"] = ((ToggleState)state).ToString().ToLowerInvariant();
+            }
+            if (Equals(element.GetCachedPropertyValue(AutomationElement.IsSelectionItemPatternAvailableProperty, true), true))
+            {
+                object selected = element.GetCachedPropertyValue(SelectionItemPattern.IsSelectedProperty, true);
+                if (selected is bool) row["selected"] = selected;
+            }
             if (depth >= 32) { Truncated = true; return; }
             var walker = TreeWalker.ControlViewWalker;
             for (var child = walker.GetFirstChild(element, cache); child != null;
@@ -52,6 +67,10 @@ internal static partial class Program
         cache.Add(AutomationElement.NativeWindowHandleProperty);
         cache.Add(AutomationElement.IsPasswordProperty);
         cache.Add(AutomationElement.IsEnabledProperty);
+        cache.Add(AutomationElement.IsTogglePatternAvailableProperty);
+        cache.Add(AutomationElement.IsSelectionItemPatternAvailableProperty);
+        cache.Add(TogglePattern.ToggleStateProperty);
+        cache.Add(SelectionItemPattern.IsSelectedProperty);
         var next = new Snapshot { Owner = target };
         using (cache.Activate())
         {
@@ -75,6 +94,7 @@ internal static partial class Program
         for (int depth = 0; item != null && depth < 64; depth++)
         {
             if (item.Current.ProcessId != target.Pid) break;
+            if (item.Current.IsPassword) throw new Failure("protected_element", "Password field is protected.");
             if (Automation.Compare(item, root)) return;
             int handle = item.Current.NativeWindowHandle;
             if (handle != 0 && !InTarget(target, new IntPtr(handle))) break;
@@ -88,29 +108,45 @@ internal static partial class Program
         AutomationElement element;
         if (snapshot == null || snapshot.Owner != target || snapshot.Id != Read(p, "snapshotId") ||
             !snapshot.Items.TryGetValue(Read(p, "elementId"), out element)) throw StaleSnapshot();
+        if (element.Cached.IsPassword)
+            throw new Failure("protected_element", "Password field is protected.");
         CheckAncestry(target, element);
         if (!IsWindowEnabled(target.Hwnd) || !element.Current.IsEnabled)
             throw new Failure("disabled", "Element is disabled.");
-        if (element.Current.IsPassword) throw new Failure("protected_element", "Password field is protected.");
 
-        object action;
-        var pattern = method == "invoke" ? InvokePattern.Pattern : ValuePattern.Pattern;
-        if (!element.TryGetCurrentPattern(pattern, out action))
-            throw new Failure("unsupported", "Requested accessibility pattern is unavailable.");
-        if (method == "invoke")
+        // Do not substitute a different pattern, click, or keyboard gesture.
+        AutomationPattern pattern;
+        switch (method)
         {
-            target.Check();
-            frame = null;
-            ((InvokePattern)action).Invoke();
+            case "invoke": pattern = InvokePattern.Pattern; break;
+            case "setValue": pattern = ValuePattern.Pattern; break;
+            case "toggle": pattern = TogglePattern.Pattern; break;
+            case "select": pattern = SelectionItemPattern.Pattern; break;
+            default: throw new Failure("unsupported", "Unknown accessibility action.");
         }
-        else
+        object action;
+        if (!element.TryGetCurrentPattern(pattern, out action) || action == null)
+            throw new Failure("unsupported", "Requested accessibility pattern is unavailable.");
+        string value = null;
+        if (method == "setValue")
         {
-            string value = Read(p, "value", true);
-            var writer = (ValuePattern)action;
-            if (writer.Current.IsReadOnly) throw new Failure("read_only", "Element is read-only.");
-            target.Check();
-            frame = null;
-            writer.SetValue(value);
+            value = Read(p, "value", true);
+            if (((ValuePattern)action).Current.IsReadOnly)
+                throw new Failure("read_only", "Element is read-only.");
+        }
+
+        // Pattern discovery may block while a provider replaces or moves a control.
+        CheckAncestry(target, element);
+        if (!IsWindowEnabled(target.Hwnd) || !element.Current.IsEnabled)
+            throw new Failure("disabled", "Element is disabled.");
+        target.Check();
+        frame = null;
+        switch (method)
+        {
+            case "invoke": ((InvokePattern)action).Invoke(); break;
+            case "setValue": ((ValuePattern)action).SetValue(value); break;
+            case "toggle": ((TogglePattern)action).Toggle(); break;
+            case "select": ((SelectionItemPattern)action).Select(); break;
         }
     }
 }

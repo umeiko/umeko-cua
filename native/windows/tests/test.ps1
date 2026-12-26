@@ -22,11 +22,11 @@ function Invoke-HelperRequest([string] $Method, [hashtable] $Parameters = @{}, [
     $reply = $pending.Result | ConvertFrom-Json
     if ($reply.id -ne $script:sequence) { throw "Unexpected id for $Method" }
     if ($ExpectError) {
-        if ($reply.error.code -ne $ExpectError) { throw "$Method expected $ExpectError, got $($pending.Result.Substring(0, [Math]::Min(240, $pending.Result.Length)))" }
+        if ($reply.error.code -ne $ExpectError) { throw "$Method expected $ExpectError, received error code '$($reply.error.code)'" }
         return
     }
     if ($reply.error) { throw "$Method failed $($reply.error.code) $($reply.error.message)" }
-    if ($Method -in @('invoke','setValue','click','scroll','pressKey','typeText')) {
+    if ($Method -in @('invoke','setValue','toggle','select','click','scroll','pressKey','typeText')) {
         if (!$reply.result.dispatched) { throw "$Method was not dispatched" }
         return
     }
@@ -38,6 +38,10 @@ function Find-FixtureWindow([string] $Title) {
         $match = Invoke-HelperRequest getWindows $app | Where-Object { $_.title -eq $Title }
         if ($match) { return $match }
         Start-Sleep -Milliseconds 80
+    }
+    if ($Title -eq 'Applied 2 fixture-test' -and
+        (Invoke-HelperRequest getWindows $app | Where-Object { $_.title -eq 'Button received up without Apply' })) {
+        throw 'Button received mouse-up but did not raise Click. Do not retry or force foreground.'
     }
     throw "Missing fixture window '$Title'"
 }
@@ -109,6 +113,23 @@ try {
     $null = Find-FixtureWindow 'Applied 1 fixture-test'
     Invoke-HelperRequest click ($target + $point) stale_frame
     Write-Output 'PASS UIA setValue and invoke confirmed from actual window title, password redaction and stale token checks'
+    $tree = Invoke-HelperRequest tree $target
+    $option = $tree.elements | Where-Object { $_.name -eq 'Fixture option' }
+    $secret = $tree.elements | Where-Object { $_.password }
+    $button = $tree.elements | Where-Object { $_.name -eq 'Apply' }
+    if ($option.toggleState -ne 'off' -or $null -ne $secret.toggleState -or $null -ne $secret.selected) {
+        throw 'Invalid control states'
+    }
+    $binding = $target + @{snapshotId = $tree.snapshotId}
+    Invoke-HelperRequest toggle ($binding + @{elementId = $secret.id}) protected_element
+    Invoke-HelperRequest select ($binding + @{elementId = $secret.id}) protected_element
+    Invoke-HelperRequest toggle ($binding + @{elementId = $button.id}) unsupported
+    Invoke-HelperRequest select ($binding + @{elementId = $option.id}) unsupported
+    Invoke-HelperRequest toggle ($binding + @{elementId = $option.id})
+    $valid = Test-FixtureImage $target Lime
+    Invoke-HelperRequest screenshot $cover capture_blank
+    Invoke-HelperRequest click ($target + @{frameId = $valid.frameId; x = 50; y = 120}) stale_frame
+    Write-Output 'PASS protected and unsupported UIA actions rejected, all-black cover rejected'
     $screen = Test-FixtureImage $target Lime
     Invoke-HelperRequest scroll ($target + @{x = 16; y = 186; delta = 120; frameId = $screen.frameId})
     $null = Find-FixtureWindow 'Wheel 120'

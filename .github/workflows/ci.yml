@@ -62,6 +62,9 @@ jobs:
       - run: npm run bundle -- out/check
       - run: node out/check/dist/cli.js --help
       - run: node scripts/check-bundle.mjs out/check
+      - name: Packaged Windows background UIA and foreground isolation
+        if: runner.os == 'Windows'
+        run: node scripts/windows-background.mjs --bundle
       - name: Packaged Linux engine against GTK and Qt
         if: runner.os == 'Linux'
         env:

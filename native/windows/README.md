@@ -26,7 +26,7 @@ the helper and its tokens. Avoid replaying actions with uncertain results.
   appId and the opaque windowId returned in the window's id for every other call.
   The helper keeps up to 1,024 window bindings and checks handle, thread, PID,
   process creation time, class and image path again on use.
-- tree returns the current snapshotId and element ids for invoke and setValue.
+- tree returns the current snapshotId and element ids for invoke, setValue, toggle and select.
   The helper retains one tree, visits up to 256 nodes, limits depth to 32 and
   stops traversal after a soft three-second budget. Password nodes omit names
   and descendants. No field values are requested. App-provided labels, window
@@ -75,7 +75,7 @@ Local development checks on macOS 26.5.1 arm64 used Node 22.22.1,
 `npm run build` and `node --test test/native.test.mjs`. The six shared
 transport checks used real Node child processes for cancellation, pipe EOF
 and shutdown, with a simulated clock for the 15-second deadline. Windows UI
-coverage requires the separate Windows job above. Chrome, Qt on Windows,
+coverage requires the separate Windows job above. Chrome,
 physical mixed-DPI monitor moves and the orphan watchdog remain unverified.
 
 A Windows Graphics Capture prototype would need to bind the capture item
@@ -83,3 +83,52 @@ to the selected HWND, verify ownership again after frame arrival, and prove
 the crop maps to physical client pixels across DPI and size changes. A
 picker selection without provable identity, permission loss, minimization or
 stale geometry must stop capture. No Graphics Capture path ships here.
+
+## Background controls
+
+Use UI Automation first. Each action requires the matching UIA pattern. The
+helper checks the window, ancestry, password protection and enabled state
+again before dispatch. Missing patterns return `unsupported`. A dispatch
+receipt does not confirm a change. Observe the result before continuing.
+
+```js
+const option = await win.find({role:"CheckBox", name:"Fixture option"})
+if (option.toggleState === "off") await option.toggle()
+inspect((await win.find({role:"CheckBox", name:"Fixture option"})).toggleState)
+const item = await win.find({role:"ListItem", name:"Second item"})
+if (item.selected === false) await item.select()
+inspect((await win.find({role:"ListItem", name:"Second item"})).selected)
+```
+
+`win.toggle(id)` advances one state, which can include `indeterminate`.
+`win.select(id)` selects one item exclusively, including in a multiselect list.
+Omitted states mean unknown. Do not infer false. All-black clients return
+`capture_blank` and invalidate the old frame, including genuinely black
+content. This check cannot detect every partial, stale or protected image.
+
+After building the host and helper, run these probes separately on an idle
+interactive desktop. The Qt probe needs a local Python installation with
+PyQt6. Each probe authorizes only its private fixture executable through
+the Desktop serve protocol. No changes are made to installed applications.
+
+    node scripts/windows-background.mjs
+    node scripts/windows-compat.mjs
+    npm run bundle -- out/check
+    node scripts/windows-background.mjs --bundle
+
+### Local validation on Windows x64 build 26300, Node 24.19
+
+WinForms (covered by its companion window), WPF and Qt 6 confirmed text
+edits and invocation by title, then checkbox and list state by fresh trees.
+Foreground HWND and physical pointer sampling observed zero changes in
+837 WinForms and 569 WPF samples with the packaged host, and 593 Qt samples
+with the built host. Sampling can miss transient changes. No simultaneous
+human input was tested. The probes fail on any observed change, including
+unrelated user activity. A browser profile alone cannot isolate a Chrome
+executable grant or ensure a non-activating launch. Chrome was skipped.
+
+The local native probe passed the covered-color check, rejected a controlled
+black client and stale coordinates, and confirmed wheel delivery. The button
+received the posted mouse-up but did not raise Click on this desktop. The
+strict posted-click assertion remains in place. No focus or cursor workaround
+was used. Prefer UIA invoke for this control.

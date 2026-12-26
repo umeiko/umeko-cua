@@ -28,6 +28,8 @@
 | getWindows | appId | [{id, title}] |
 | tree | appId, windowId | {snapshotId, elements: [{id, name, role, …}], truncated} |
 | invoke | appId, windowId, snapshotId, elementId | {dispatched:true} |
+| toggle (Windows UIA) | appId, windowId, snapshotId, elementId | {dispatched:true} |
+| select (Windows UIA) | appId, windowId, snapshotId, elementId | {dispatched:true} |
 | setValue | 同 invoke，增加字符串 value | {dispatched:true} |
 | screenshot | appId, windowId | {frameId, width, height, mimeType, data} |
 | click | appId, windowId, frameId, x, y | {dispatched:true} |

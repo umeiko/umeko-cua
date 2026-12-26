@@ -44,6 +44,8 @@ export const operations = {
   tree: z.strictObject(window),
   screenshot: z.strictObject(window),
   invoke: z.strictObject(element),
+  toggle: z.strictObject(element),
+  select: z.strictObject(element),
   setValue: z.strictObject({ ...element, value: text }),
   click: z.strictObject(point),
   scroll: z.strictObject({

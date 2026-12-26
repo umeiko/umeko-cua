@@ -239,3 +239,43 @@ for (const response of [
     assert.deepEqual(calls, ["listApps"]);
   });
 }
+
+for (const method of ["toggle", "select"]) {
+  test(
+    method +
+      " requires a fresh authorized snapshot and rejects injected parameters",
+    async (t) => {
+      const element = {
+        appId: "app",
+        windowId: "win",
+        snapshotId: "snapshot",
+        elementId: "element",
+      };
+      assert.deepEqual(validate(method, element), element);
+      assert.throws(() => validate(method, { ...element, x: 1 }));
+      assert.throws(() => validate(method, { ...element, snapshotId: "" }));
+      const { create, calls } = fixture();
+      const backend = create();
+      const request = backend.request;
+      backend.request = async (name, p) => {
+        if (name !== method) return request(name, p);
+        calls.push(name);
+        assert.equal(p.elementId, "apply");
+        assert.equal(p.snapshotId, "token");
+        return { dispatched: true };
+      };
+      const session = new Session(
+        async () => true,
+        () => backend,
+      );
+      t.after(() => session.reset());
+      await session.run({ code: select });
+      const action = "await win." + method + '("apply")';
+      await session.run({ code: "await win.tree();" + action });
+      await assert.rejects(session.run({ code: action }), {
+        code: "stale_snapshot",
+      });
+      assert.deepEqual(calls, ["listApps", "getWindows", "tree", method]);
+    },
+  );
+}

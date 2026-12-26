@@ -155,6 +155,25 @@ internal static partial class Program
     private static Frame frame;
     private static Failure StaleFrame() { return new Failure("stale_frame", "Take a new screenshot before pointing."); }
 
+    // PrintWindow can report success without painting. Do not issue a frame
+    // token for an all-black client, even if the app intentionally paints black.
+    private static bool IsBlack(Bitmap image)
+    {
+        var area = new Rectangle(0, 0, image.Width, image.Height);
+        var pixels = image.LockBits(area, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+        try
+        {
+            var row = new byte[image.Width * 3];
+            for (int y = 0; y < image.Height; ++y)
+            {
+                Marshal.Copy(IntPtr.Add(pixels.Scan0, y * pixels.Stride), row, 0, row.Length);
+                foreach (byte channel in row) if (channel != 0) return false;
+            }
+            return true;
+        }
+        finally { image.UnlockBits(pixels); }
+    }
+
     private static object Screenshot(Target target)
     {
         frame = null;
@@ -182,6 +201,8 @@ internal static partial class Program
             }
             target.Check();
             next.Check(target);
+            if (IsBlack(image))
+                throw new Failure("capture_blank", "All-black client. No coordinate frame available.");
             image.Save(stream, ImageFormat.Png);
             // Leave room for JSON metadata inside the host's 16 MiB line limit.
             if ((stream.Length + 2) / 3 * 4 > 15 * 1024 * 1024)
