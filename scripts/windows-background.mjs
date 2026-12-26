@@ -63,7 +63,9 @@ async function probe(monitor, file, wpf) {
   }, 45000);
   try {
     assert.equal((await readings.next()).value, "ready");
-    fixture = spawn(file, [], { stdio: "ignore" });
+    const flags =
+      !wpf && process.argv.includes("--no-activate") ? ["--no-activate"] : [];
+    fixture = spawn(file, flags, { stdio: "ignore" });
     engine = spawn(
       process.execPath,
       [

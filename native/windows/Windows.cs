@@ -11,6 +11,8 @@ internal static partial class Program
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect { public int Left, Top, Right, Bottom; }
 
+    [DllImport("user32")] private static extern IntPtr GetForegroundWindow();
+
     private delegate bool EnumProc(IntPtr hwnd, IntPtr data);
     [DllImport("user32")] private static extern bool EnumWindows(EnumProc callback, IntPtr data);
     [DllImport("user32")] private static extern bool IsWindowVisible(IntPtr hwnd);

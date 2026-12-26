@@ -127,6 +127,20 @@ human input was tested. The probes fail on any observed change, including
 unrelated user activity. A browser profile alone cannot isolate a Chrome
 executable grant or ensure a non-activating launch. Chrome was skipped.
 
+The packaged CI probe adds `--no-activate` to give both WinForms test
+windows WS_EX_NOACTIVATE. This applies only to disposable fixtures. An
+ordinary WinForms fixture on a hosted runner previously became foreground
+during UIA. Keep the default probe on the local desktop as a separate
+check. Both modes monitor the entire lifecycle and check target ownership
+during UIA. The engine never changes another application's window style.
+
+The helper compares the selected HWND with the foreground window before
+and after synchronous UIA actions. On `foreground_changed`, stop and
+inspect before doing anything else. The operation may already have taken
+effect. This check cannot prevent provider behavior, cover asynchronously
+opened dialogs or detect activation that ended before the call returned.
+The helper never attempts to restore focus.
+
 The local native probe passed the covered-color check, rejected a controlled
 black client and stale coordinates, and confirmed wheel delivery. The button
 received the posted mouse-up but did not raise Click on this desktop. The

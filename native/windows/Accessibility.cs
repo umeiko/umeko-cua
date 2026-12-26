@@ -105,6 +105,7 @@ internal static partial class Program
 
     private static void AccessibleAction(Target target, string method, Params p)
     {
+        IntPtr before = GetForegroundWindow();
         AutomationElement element;
         if (snapshot == null || snapshot.Owner != target || snapshot.Id != Read(p, "snapshotId") ||
             !snapshot.Items.TryGetValue(Read(p, "elementId"), out element)) throw StaleSnapshot();
@@ -140,6 +141,8 @@ internal static partial class Program
         if (!IsWindowEnabled(target.Hwnd) || !element.Current.IsEnabled)
             throw new Failure("disabled", "Element is disabled.");
         target.Check();
+        if (before != target.Hwnd && GetForegroundWindow() == target.Hwnd)
+            throw new Failure("foreground_changed", "Target became active before dispatch. Stop and inspect.");
         frame = null;
         switch (method)
         {
@@ -148,5 +151,8 @@ internal static partial class Program
             case "toggle": ((TogglePattern)action).Toggle(); break;
             case "select": ((SelectionItemPattern)action).Select(); break;
         }
+        // A provider may activate its own window. Never try to steal focus back.
+        if (before != target.Hwnd && GetForegroundWindow() == target.Hwnd)
+            throw new Failure("foreground_changed", "Target became active. Action may have completed. Stop and inspect.");
     }
 }
