@@ -100,7 +100,16 @@ internal static partial class Program
         using (var writer = new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true })
         {
             string line;
-            while ((line = ReadRequest(reader)) != null) writer.WriteLine(json.Serialize(Reply(line)));
+            while ((line = ReadRequest(reader)) != null)
+            {
+                // UIA and PrintWindow are synchronous. If the host itself dies
+                // mid-call, its 15 s deadline cannot reap us. Never retry input.
+                using (var watchdog = new System.Threading.Timer(
+                    delegate(object state) { Environment.Exit(124); }, null, 20000, -1))
+                {
+                    writer.WriteLine(json.Serialize(Reply(line)));
+                }
+            }
         }
     }
 }

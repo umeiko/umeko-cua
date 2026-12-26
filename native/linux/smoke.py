@@ -29,10 +29,10 @@ def gtk_fixture():
 
 
 def qt_fixture():
-    from PyQt5.QtWidgets import QApplication, QLineEdit, QPushButton, QVBoxLayout, QWidget
+    from PyQt5.QtWidgets import QApplication, QLineEdit, QPushButton, QVBoxLayout, QDialog
 
     app = QApplication(["umeko-cua-fixture"])
-    window = QWidget()
+    window = QDialog()
     window.setWindowTitle("Umeko CUA fixture")
     box = QVBoxLayout(window)
     entry = QLineEdit()

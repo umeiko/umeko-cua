@@ -96,7 +96,7 @@ test("ambiguous replies, unmatched ids and a partial response at EOF fail closed
       t,
       'process.stdin.once("data",()=>{process.stdout.end(' +
         JSON.stringify(line) +
-        "); setInterval(()=>{},1000)})",
+        ", () => process.exit(0))})",
     );
     const request = () =>
       native.request("listApps", {}, new AbortController().signal);

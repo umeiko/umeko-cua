@@ -43,3 +43,43 @@ the helper and its tokens. Avoid replaying actions with uncertain results.
   Modifier chords are unsupported. The helper never requests foreground
   activation, moves the pointer or uses global input injection. A target may
   itself change focus while processing requests.
+
+## Integration checks and recovery
+
+From the repository root on an interactive Windows x64 test desktop, run:
+
+    npm ci --ignore-scripts
+    npm test
+    npm run build:native
+    .\native\windows\tests\test.ps1 -OutputDirectory .\out\native-tests
+    node scripts/windows-e2e.mjs
+
+The PowerShell test also creates a WPF executable with a unique name. It
+checks read-only rejection, writes the editable field, invokes the button and
+reads back the resulting title. The CLI probe uses a separate disposable
+WinForms executable. Its test host answers approvals only after matching the
+executable path and name. It first denies access, then grants it after reset.
+After Apply, that form deliberately blocks inside the next print handler.
+The probe checks the script timeout, loss of JS bindings and renewed approval
+before reading back the blocked form's caption. Neither probe saves images.
+
+The Node host caps outgoing records at 1 MiB and incoming lines at 16 MiB.
+It closes both pipes and terminates the helper on cancellation or timeout.
+The Windows helper also arms a 20-second timer during each dispatch and
+response write in case the host disappears while a provider blocks. Exit
+124 means the helper abandoned an operation whose effect may be unknown.
+
+### Coverage and capture alternatives
+
+Local development checks on macOS 26.5.1 arm64 used Node 22.22.1,
+`npm run build` and `node --test test/native.test.mjs`. The six shared
+transport checks used real Node child processes for cancellation, pipe EOF
+and shutdown, with a simulated clock for the 15-second deadline. Windows UI
+coverage requires the separate Windows job above. Chrome, Qt on Windows,
+physical mixed-DPI monitor moves and the orphan watchdog remain unverified.
+
+A Windows Graphics Capture prototype would need to bind the capture item
+to the selected HWND, verify ownership again after frame arrival, and prove
+the crop maps to physical client pixels across DPI and size changes. A
+picker selection without provable identity, permission loss, minimization or
+stale geometry must stop capture. No Graphics Capture path ships here.
