@@ -33,8 +33,8 @@ function Invoke-HelperRequest([string] $Method, [hashtable] $Parameters = @{}, [
     return $reply.result
 }
 
-function Find-FixtureWindow([string] $Title) {
-    for ($i = 0; $i -lt 25; $i++) {
+function Find-FixtureWindow([string] $Title, [int] $Attempts = 25) {
+    for ($i = 0; $i -lt $Attempts; $i++) {
         $match = Invoke-HelperRequest getWindows $app | Where-Object { $_.title -eq $Title }
         if ($match) { return $match }
         Start-Sleep -Milliseconds 80
@@ -153,9 +153,10 @@ try {
         ForEach-Object { '/reference:' + (Join-Path $framework "WPF\$_") }
     & $compiler /nologo /target:winexe /platform:x64 /reference:System.Xaml.dll @references "/out:$wpfExe" (Join-Path $PSScriptRoot 'WpfFixture.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Failed to build WPF fixture' }
+    # Cold WPF startup on hosted machines can exceed two seconds. Poll only discovery.
     $wpf = Start-Process -FilePath $wpfExe -PassThru
     $app = @{appId = $wpfExe}
-    $target = $app + @{windowId = (Find-FixtureWindow 'CUA WPF').id}
+    $target = $app + @{windowId = (Find-FixtureWindow 'CUA WPF' -Attempts 150).id}
     for ($i = 0; $i -lt 25; $i++) {
         $tree = Invoke-HelperRequest tree $target
         $editor = $tree.elements | Where-Object { $_.role -eq 'Edit' -and $_.name -eq 'WPF editor' }
