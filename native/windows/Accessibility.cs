@@ -1,4 +1,5 @@
 using System;
+using UIA = Interop;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Windows.Automation;
@@ -6,49 +7,65 @@ using Params = System.Collections.Generic.Dictionary<string, object>;
 
 internal static partial class Program
 {
+    // All pattern objects must come from this same client. The managed
+    // AutomationElement API does not expose the automatic focus setting.
+    private static UIA.IUIAutomation2 client;
+    private static UIA.IUIAutomation2 AutomationClient()
+    {
+        if (client == null)
+        {
+            var instance = (UIA.IUIAutomation2)new UIA.CUIAutomation8();
+            instance.AutoSetFocus = 0;
+            if (instance.AutoSetFocus != 0)
+                throw new Failure("unsupported", "Cannot disable automatic UIA focus.");
+            client = instance;
+        }
+        return client;
+    }
+
     private sealed class Snapshot
     {
         internal readonly string Id = Token();
         internal Target Owner;
-        internal readonly Dictionary<string, AutomationElement> Items = new Dictionary<string, AutomationElement>();
+        internal readonly Dictionary<string, UIA.IUIAutomationElement> Items = new Dictionary<string, UIA.IUIAutomationElement>();
         internal readonly List<object> Rows = new List<object>();
         internal readonly Stopwatch Timer = Stopwatch.StartNew();
         private int visits;
         internal bool Truncated;
 
-        internal void Visit(AutomationElement element, string parentId, int depth, CacheRequest cache)
+        internal void Visit(UIA.IUIAutomationElement element, string parentId, int depth, UIA.IUIAutomationCacheRequest cache)
         {
             if (++visits > 256 || Timer.ElapsedMilliseconds >= 3000) { Truncated = true; return; }
-            var info = element.Cached;
-            if (info.ProcessId != Owner.Pid) return;
-            if (info.NativeWindowHandle != 0 && !InTarget(Owner, new IntPtr(info.NativeWindowHandle))) return;
+            if (element.CachedProcessId != Owner.Pid) return;
+            if (element.CachedNativeWindowHandle != IntPtr.Zero && !InTarget(Owner, element.CachedNativeWindowHandle)) return;
             string id = Token();
-            string role = info.ControlType.ProgrammaticName.Replace("ControlType.", "");
-            bool password = info.IsPassword;
-            string name = password ? "" : info.Name ?? "";
+            var type = ControlType.LookupById(element.CachedControlType) ?? ControlType.Custom;
+            string role = type.ProgrammaticName.Replace("ControlType.", "");
+            bool password = element.CachedIsPassword != 0;
+            string name = password ? "" : element.CachedName ?? "";
             if (name.Length > 256) name = name.Substring(0, 256);
             Items.Add(id, element);
             var row = new Params {
                 { "id", id }, { "parentId", parentId }, { "name", name }, { "role", role },
-                { "enabled", info.IsEnabled }, { "password", password }
+                { "enabled", element.CachedIsEnabled != 0 }, { "password", password }
             };
             Rows.Add(row);
             if (password) return;
             // Ignore UIA defaults: an unsupported property is not an observed off/false state.
-            if (Equals(element.GetCachedPropertyValue(AutomationElement.IsTogglePatternAvailableProperty, true), true))
+            if (Equals(element.GetCachedPropertyValueEx(AutomationElement.IsTogglePatternAvailableProperty.Id, 1), true))
             {
-                object state = element.GetCachedPropertyValue(TogglePattern.ToggleStateProperty, true);
-                if (state is ToggleState) row["toggleState"] = ((ToggleState)state).ToString().ToLowerInvariant();
+                object state = element.GetCachedPropertyValueEx(TogglePattern.ToggleStateProperty.Id, 1);
+                if (state is int) row["toggleState"] = ((ToggleState)(int)state).ToString().ToLowerInvariant();
             }
-            if (Equals(element.GetCachedPropertyValue(AutomationElement.IsSelectionItemPatternAvailableProperty, true), true))
+            if (Equals(element.GetCachedPropertyValueEx(AutomationElement.IsSelectionItemPatternAvailableProperty.Id, 1), true))
             {
-                object selected = element.GetCachedPropertyValue(SelectionItemPattern.IsSelectedProperty, true);
+                object selected = element.GetCachedPropertyValueEx(SelectionItemPattern.IsSelectedProperty.Id, 1);
                 if (selected is bool) row["selected"] = selected;
             }
             if (depth >= 32) { Truncated = true; return; }
-            var walker = TreeWalker.ControlViewWalker;
-            for (var child = walker.GetFirstChild(element, cache); child != null;
-                 child = walker.GetNextSibling(child, cache))
+            var walker = client.ControlViewWalker;
+            for (var child = walker.GetFirstChildElementBuildCache(element, cache); child != null;
+                 child = walker.GetNextSiblingElementBuildCache(child, cache))
             {
                 Visit(child, id, depth + 1, cache);
                 if (Truncated) break;
@@ -60,23 +77,20 @@ internal static partial class Program
     private static object Tree(Target target)
     {
         snapshot = null;
-        var cache = new CacheRequest { TreeScope = TreeScope.Element };
-        cache.Add(AutomationElement.NameProperty);
-        cache.Add(AutomationElement.ControlTypeProperty);
-        cache.Add(AutomationElement.ProcessIdProperty);
-        cache.Add(AutomationElement.NativeWindowHandleProperty);
-        cache.Add(AutomationElement.IsPasswordProperty);
-        cache.Add(AutomationElement.IsEnabledProperty);
-        cache.Add(AutomationElement.IsTogglePatternAvailableProperty);
-        cache.Add(AutomationElement.IsSelectionItemPatternAvailableProperty);
-        cache.Add(TogglePattern.ToggleStateProperty);
-        cache.Add(SelectionItemPattern.IsSelectedProperty);
+        var cache = AutomationClient().CreateCacheRequest();
+        cache.AddProperty(AutomationElement.NameProperty.Id);
+        cache.AddProperty(AutomationElement.ControlTypeProperty.Id);
+        cache.AddProperty(AutomationElement.ProcessIdProperty.Id);
+        cache.AddProperty(AutomationElement.NativeWindowHandleProperty.Id);
+        cache.AddProperty(AutomationElement.IsPasswordProperty.Id);
+        cache.AddProperty(AutomationElement.IsEnabledProperty.Id);
+        cache.AddProperty(AutomationElement.IsTogglePatternAvailableProperty.Id);
+        cache.AddProperty(AutomationElement.IsSelectionItemPatternAvailableProperty.Id);
+        cache.AddProperty(TogglePattern.ToggleStateProperty.Id);
+        cache.AddProperty(SelectionItemPattern.IsSelectedProperty.Id);
         var next = new Snapshot { Owner = target };
-        using (cache.Activate())
-        {
-            var root = AutomationElement.FromHandle(target.Hwnd);
-            next.Visit(root, null, 0, cache);
-        }
+        var root = client.ElementFromHandleBuildCache(target.Hwnd, cache);
+        next.Visit(root, null, 0, cache);
         target.Check();
         if (next.Items.Count == 0) throw new Failure("tree_unavailable", "No accessible root in this process.");
         snapshot = next;
@@ -88,17 +102,17 @@ internal static partial class Program
         return new Failure("stale_snapshot", "Refresh the accessibility tree before acting.");
     }
 
-    private static void CheckAncestry(Target target, AutomationElement item)
+    private static void CheckAncestry(Target target, UIA.IUIAutomationElement item)
     {
-        var root = AutomationElement.FromHandle(target.Hwnd);
+        var root = client.ElementFromHandle(target.Hwnd);
         for (int depth = 0; item != null && depth < 64; depth++)
         {
-            if (item.Current.ProcessId != target.Pid) break;
-            if (item.Current.IsPassword) throw new Failure("protected_element", "Password field is protected.");
-            if (Automation.Compare(item, root)) return;
-            int handle = item.Current.NativeWindowHandle;
-            if (handle != 0 && !InTarget(target, new IntPtr(handle))) break;
-            item = TreeWalker.RawViewWalker.GetParent(item);
+            if (item.CurrentProcessId != target.Pid) break;
+            if (item.CurrentIsPassword != 0) throw new Failure("protected_element", "Password field is protected.");
+            if (client.CompareElements(item, root) != 0) return;
+            IntPtr handle = item.CurrentNativeWindowHandle;
+            if (handle != IntPtr.Zero && !InTarget(target, handle)) break;
+            item = client.RawViewWalker.GetParentElement(item);
         }
         throw StaleSnapshot();
     }
@@ -106,13 +120,13 @@ internal static partial class Program
     private static void AccessibleAction(Target target, string method, Params p)
     {
         IntPtr before = GetForegroundWindow();
-        AutomationElement element;
+        UIA.IUIAutomationElement element;
         if (snapshot == null || snapshot.Owner != target || snapshot.Id != Read(p, "snapshotId") ||
             !snapshot.Items.TryGetValue(Read(p, "elementId"), out element)) throw StaleSnapshot();
-        if (element.Cached.IsPassword)
+        if (element.CachedIsPassword != 0)
             throw new Failure("protected_element", "Password field is protected.");
         CheckAncestry(target, element);
-        if (!IsWindowEnabled(target.Hwnd) || !element.Current.IsEnabled)
+        if (!IsWindowEnabled(target.Hwnd) || element.CurrentIsEnabled == 0)
             throw new Failure("disabled", "Element is disabled.");
 
         // Do not substitute a different pattern, click, or keyboard gesture.
@@ -125,20 +139,20 @@ internal static partial class Program
             case "select": pattern = SelectionItemPattern.Pattern; break;
             default: throw new Failure("unsupported", "Unknown accessibility action.");
         }
-        object action;
-        if (!element.TryGetCurrentPattern(pattern, out action) || action == null)
+        object action = element.GetCurrentPattern(pattern.Id);
+        if (action == null)
             throw new Failure("unsupported", "Requested accessibility pattern is unavailable.");
         string value = null;
         if (method == "setValue")
         {
             value = Read(p, "value", true);
-            if (((ValuePattern)action).Current.IsReadOnly)
+            if (((UIA.IUIAutomationValuePattern)action).CurrentIsReadOnly != 0)
                 throw new Failure("read_only", "Element is read-only.");
         }
 
         // Pattern discovery may block while a provider replaces or moves a control.
         CheckAncestry(target, element);
-        if (!IsWindowEnabled(target.Hwnd) || !element.Current.IsEnabled)
+        if (!IsWindowEnabled(target.Hwnd) || element.CurrentIsEnabled == 0)
             throw new Failure("disabled", "Element is disabled.");
         target.Check();
         if (before != target.Hwnd && GetForegroundWindow() == target.Hwnd)
@@ -146,10 +160,10 @@ internal static partial class Program
         frame = null;
         switch (method)
         {
-            case "invoke": ((InvokePattern)action).Invoke(); break;
-            case "setValue": ((ValuePattern)action).SetValue(value); break;
-            case "toggle": ((TogglePattern)action).Toggle(); break;
-            case "select": ((SelectionItemPattern)action).Select(); break;
+            case "invoke": ((UIA.IUIAutomationInvokePattern)action).Invoke(); break;
+            case "setValue": ((UIA.IUIAutomationValuePattern)action).SetValue(value); break;
+            case "toggle": ((UIA.IUIAutomationTogglePattern)action).Toggle(); break;
+            case "select": ((UIA.IUIAutomationSelectionItemPattern)action).Select(); break;
         }
         // A provider may activate its own window. Never try to steal focus back.
         if (before != target.Hwnd && GetForegroundWindow() == target.Hwnd)

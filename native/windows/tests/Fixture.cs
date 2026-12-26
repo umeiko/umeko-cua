@@ -8,17 +8,6 @@ internal sealed class Fixture : Form
 {
     protected override bool ShowWithoutActivation { get { return true; } }
 
-    private static bool noActivate;
-    protected override CreateParams CreateParams
-    {
-        get
-        {
-            var parameters = base.CreateParams;
-            if (noActivate) parameters.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
-            return parameters;
-        }
-    }
-
     private bool stallOnPrint;
 
     protected override void WndProc(ref Message message)
@@ -70,7 +59,6 @@ internal sealed class Fixture : Form
     [STAThread]
     private static void Main(string[] args)
     {
-        noActivate = Array.IndexOf(args, "--no-activate") >= 0;
         Application.EnableVisualStyles();
         Application.Run(new Fixture(false, args.Length == 1 && args[0] == "--stall-on-apply"));
     }

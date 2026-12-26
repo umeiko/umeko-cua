@@ -11,8 +11,19 @@ $exe = Join-Path $destination.FullName 'umeko-cua-windows.exe'
 $references = @('System.Web.Extensions.dll', 'System.Drawing.dll',
     'WPF\WindowsBase.dll', 'WPF\UIAutomationClient.dll', 'WPF\UIAutomationTypes.dll') |
     ForEach-Object { '/reference:' + (Join-Path $framework $_) }
+# Import the installed Windows UIA type library. /link embeds just the
+# interfaces used by the helper, so the package needs no interop DLL.
+$importer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft SDKs\Windows\v10.0A\bin\NETFX 4.8 Tools\x64\TlbImp.exe'
+if (!(Test-Path -LiteralPath $importer)) { throw 'Install the .NET Framework 4.8 SDK (x64 TlbImp).' }
+$interop = Join-Path $destination.FullName ('UIA-' + [guid]::NewGuid().ToString('N') + '.dll')
 $sources = @('Program.cs', 'Windows.cs', 'Accessibility.cs', 'Input.cs') |
     ForEach-Object { Join-Path $PSScriptRoot $_ }
-& $compiler /nologo /target:exe /platform:x64 /optimize+ /warnaserror+ "/out:$exe" @references @sources
-if ($LASTEXITCODE -ne 0) { throw "Windows helper compilation failed ($LASTEXITCODE)." }
+try {
+    & $importer (Join-Path $env:WINDIR 'System32\UIAutomationCore.dll') /namespace:Interop "/out:$interop" /silent | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'UI Automation type import failed.' }
+    & $compiler /nologo /target:exe /platform:x64 /optimize+ /warnaserror+ "/out:$exe" "/link:$interop" @references @sources | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Windows helper compilation failed ($LASTEXITCODE)." }
+} finally {
+    if (Test-Path -LiteralPath $interop) { Remove-Item -LiteralPath $interop }
+}
 Write-Output $exe

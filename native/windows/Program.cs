@@ -73,6 +73,19 @@ internal static partial class Program
         {
             return new { id, error = new { code = "permission_denied", message = "Windows denied access to the target." } };
         }
+        catch (System.Runtime.InteropServices.COMException e)
+        {
+            string code;
+            switch (unchecked((uint)e.ErrorCode))
+            {
+                case 0x80040200: code = "disabled"; break;
+                case 0x80040201: code = "stale_snapshot"; break;
+                case 0x80040204: code = "unsupported"; break;
+                case 0x80070005: code = "permission_denied"; break;
+                default: code = "native_error"; break;
+            }
+            return new { id, error = new { code, message = "UI Automation failed. Check the window before retrying." } };
+        }
         catch (ElementNotEnabledException)
         {
             return new { id, error = new { code = "disabled", message = "Element is disabled." } };

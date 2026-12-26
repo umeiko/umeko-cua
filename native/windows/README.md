@@ -1,7 +1,7 @@
 # Windows helper
 
 Requires an interactive Windows x64 desktop with per-monitor DPI v2 support
-(Windows 10 1703+) and the .NET Framework 4.x compiler and UI Automation assemblies.
+(Windows 10 1703+) and the .NET Framework compiler, UI Automation assemblies and .NET Framework 4.8 SDK (x64 TlbImp). Only the build needs the SDK.
 Run these commands in PowerShell from this directory.
 
     .\build.ps1 -OutputDirectory ..\..\out\windows
@@ -121,18 +121,18 @@ the Desktop serve protocol. No changes are made to installed applications.
 WinForms (covered by its companion window), WPF and Qt 6 confirmed text
 edits and invocation by title, then checkbox and list state by fresh trees.
 Foreground HWND and physical pointer sampling observed zero changes in
-837 WinForms and 569 WPF samples with the packaged host, and 593 Qt samples
+73 WinForms, 76 WPF and 83 Qt samples
 with the built host. Sampling can miss transient changes. No simultaneous
 human input was tested. The probes fail on any observed change, including
 unrelated user activity. A browser profile alone cannot isolate a Chrome
 executable grant or ensure a non-activating launch. Chrome was skipped.
 
-The packaged CI probe adds `--no-activate` to give both WinForms test
-windows WS_EX_NOACTIVATE. This applies only to disposable fixtures. An
-ordinary WinForms fixture on a hosted runner previously became foreground
-during UIA. Keep the default probe on the local desktop as a separate
-check. Both modes monitor the entire lifecycle and check target ownership
-during UIA. The engine never changes another application's window style.
+The managed UIA client activated the WinForms window on a hosted runner.
+The helper now creates the tree and requests all patterns through one
+[IUIAutomation2 client with AutoSetFocus disabled](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomation2-put_autosetfocus).
+The build embeds the required COM interfaces from the system type library.
+The packaged CI probe and local probe use the same ordinary fixtures and
+check foreground ownership during UIA as well as full lifecycle changes.
 
 The helper compares the selected HWND with the foreground window before
 and after synchronous UIA actions. On `foreground_changed`, stop and

@@ -15,7 +15,7 @@ node dist/cli.js --help
 
 | 系统 | 依赖 | 当前范围 |
 |---|---|---|
-| [Windows x64](native/windows/README.md) | .NET Framework 4.x、交互桌面 | UIA 控件树、设值、调用、窗口截图、定向键鼠消息 |
+| [Windows x64](native/windows/README.md) | .NET Framework 4.8 SDK (x64 TlbImp)、交互桌面 | UIA 控件树、设值、调用、窗口截图、定向键鼠消息 |
 | [macOS](native/macos/README.md) | Xcode Command Line Tools、辅助功能授权 | Swift AX 控件树、设值、调用和 macOS 14+ 单窗口截图，已在 Apple Silicon 编译。权限和验收范围见平台说明 |
 | [Linux](native/linux/README.md) | 系统 Python 3、PyGObject、AT-SPI 2、会话 D-Bus，构建另需 C++17 和 X11 开发库 | AT-SPI 控件及文本操作，X11 单窗口截图与定向输入。Qt 滚轮及 Wayland 截图和定向键鼠受限 |
 
