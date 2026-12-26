@@ -2,6 +2,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import ScreenCaptureKit
 
 typealias Object = [String: Any]
 
@@ -51,9 +52,19 @@ final class Desktop {
 
     private func applications() -> [String: NSRunningApplication] {
         var list: [String: NSRunningApplication] = [:]
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
         for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && !app.isTerminated {
-            guard let path = app.executableURL?.path, let launch = app.launchDate else { continue }
-            let id = "\(path)@\(app.processIdentifier):\(launch.timeIntervalSince1970)"
+            guard let path = app.executableURL?.path else { continue }
+            // Directly spawned AppKit processes can have no Launch Services launchDate.
+            var info = proc_bsdinfo()
+            let bytes = Int32(MemoryLayout<proc_bsdinfo>.size)
+            let launch: String
+            if proc_pidinfo(app.processIdentifier, PROC_PIDTBSDINFO, 0, &info, bytes) == bytes {
+                launch = "\(info.pbi_start_tvsec).\(info.pbi_start_tvusec)"
+            } else if let date = app.launchDate {
+                launch = "ls-\(date.timeIntervalSince1970)"
+            } else { continue }
+            let id = "\(path)@\(app.processIdentifier):\(launch)"
             list[id] = app
         }
         return list
@@ -65,10 +76,13 @@ final class Desktop {
         }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 1.0)
-        guard let windows = attribute(root, kAXWindowsAttribute) as? [AXUIElement] else {
+        guard text(root, kAXRoleAttribute) == kAXApplicationRole else { throw Failure("unavailable", "Application is unavailable.") }
+        var raw: CFArray?
+        guard AXUIElementCopyAttributeValues(root, kAXWindowsAttribute as CFString, 0, 256, &raw) == .success,
+              let windows = raw as? [AXUIElement] else {
             throw Failure("unavailable", "The application did not return accessible windows.")
         }
-        return Array(windows.prefix(256))
+        return windows.filter { text($0, kAXRoleAttribute) == kAXWindowRole }
     }
 
     private func observe(_ target: Target, _ windowID: String) -> Object {
@@ -80,6 +94,11 @@ final class Desktop {
         var visited = Set<CFHashCode>()
         while rows.count < 1000, let (element, parent, depth) = stack.popLast() {
             guard visited.insert(CFHash(element)).inserted else { continue }
+            var pid: pid_t = 0
+            guard AXUIElementGetPid(element, &pid) == .success, pid == target.app.processIdentifier else { continue }
+            if depth > 0 {
+                guard let owner = attribute(element, kAXWindowAttribute), CFEqual(owner, target.window) else { continue }
+            }
             guard text(element, kAXSubroleAttribute) != "AXSecureTextField" else { continue }
             let id = String(rows.count)
             let title = text(element, kAXTitleAttribute)
@@ -104,12 +123,86 @@ final class Desktop {
         return ["snapshotId":token, "elements":rows, "truncated":truncated || !stack.isEmpty]
     }
 
+    @available(macOS 14.0, *)
+    private func capture(_ target: Target) throws -> Object {
+        let unavailable = Failure("unavailable", "Cannot verify this single window. Observe again.")
+        let denied = Failure("permission_required", "Grant Screen Recording to the host/helper, then restart it.")
+        let deadline = Date(timeIntervalSinceNow: 8)
+        func wait<T>(_ start: (@escaping (T?, Error?) -> Void) -> Void) throws -> T {
+            var done = false
+            var result: T?
+            start { value, error in
+                DispatchQueue.main.async {
+                    if error == nil { result = value }
+                    done = true
+                }
+            }
+            while !done && Date() < deadline {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+            }
+            guard CGPreflightScreenCaptureAccess() else { throw denied }
+            guard let value = result else { throw unavailable }
+            return value
+        }
+
+        // No public AX-to-CG window identifier. Accept only one AX window
+        // and one shareable normal window for this process, with exact metadata.
+        func resolve() throws -> (SCWindow, SCContentFilter) {
+            guard CGPreflightScreenCaptureAccess() else { throw denied }
+            let content: SCShareableContent = try wait {
+                SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false, completionHandler: $0)
+            }
+            let candidates = content.windows.filter {
+                $0.owningApplication?.processID == target.app.processIdentifier && $0.windowLayer == 0
+            }
+            guard candidates.count == 1, let w = candidates.first, w.isOnScreen,
+                  let title = w.title, !title.isEmpty,
+                  let app = applications()[target.appID], !target.app.isTerminated else { throw unavailable }
+            let windows = try currentWindows(app)
+            let ax = target.window
+            var origin = CGPoint.zero
+            var size = CGSize.zero
+            guard windows.count == 1, same(windows[0], ax),
+                  attribute(ax, kAXMinimizedAttribute) as? Bool == false,
+                  attribute(ax, kAXTitleAttribute) as? String == title,
+                  let pos = attribute(ax, kAXPositionAttribute), CFGetTypeID(pos) == AXValueGetTypeID(),
+                  let dim = attribute(ax, kAXSizeAttribute), CFGetTypeID(dim) == AXValueGetTypeID(),
+                  AXValueGetValue(pos as! AXValue, .cgPoint, &origin),
+                  AXValueGetValue(dim as! AXValue, .cgSize, &size),
+                  CGRect(origin: origin, size: size) == w.frame else { throw unavailable }
+            let filter = SCContentFilter(desktopIndependentWindow: w)
+            guard filter.contentRect.size == size else { throw unavailable }
+            return (w, filter)
+        }
+        let (window, filter) = try resolve()
+        let scale = CGFloat(filter.pointPixelScale)
+        let width = (window.frame.width * scale).rounded()
+        let height = (window.frame.height * scale).rounded()
+        guard width >= 1, height >= 1, width * height <= 12000000 else { throw unavailable }
+        let config = SCStreamConfiguration()
+        config.width = Int(width)
+        config.height = Int(height)
+        config.showsCursor = false
+        config.ignoreShadowsSingleWindow = true
+        let image: CGImage = try wait {
+            SCScreenshotManager.captureImage(contentFilter: filter, configuration: config, completionHandler: $0)
+        }
+        let (after, updated) = try resolve()
+        guard window.windowID == after.windowID, window.frame == after.frame,
+              window.title == after.title, filter.pointPixelScale == updated.pointPixelScale,
+              image.width == config.width, image.height == config.height,
+              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
+              png.count <= 7500000 else { throw unavailable }
+        return ["frameId": UUID().uuidString, "width": image.width, "height": image.height,
+                "mimeType": "image/png", "data": png.base64EncodedString()]
+    }
+
     func request(_ method: String, _ params: Object) throws -> Any {
         if method == "listApps" {
             return applications().map { (id, app) in ["id":id, "name":app.localizedName ?? id] }
         }
-        guard ["getWindows", "tree", "invoke", "setValue"].contains(method) else {
-            throw Failure("unsupported", "This macOS backend currently implements Accessibility actions only.")
+        guard ["getWindows", "tree", "invoke", "setValue", "screenshot"].contains(method) else {
+            throw Failure("unsupported", "No coordinate or keyboard input backend on macOS.")
         }
         let appID = try string(params, "appId")
         guard let app = applications()[appID] else { throw Failure("stale_app", "Select a running application.") }
@@ -128,6 +221,10 @@ final class Desktop {
             throw Failure("stale_window", "Select this application's window again.")
         }
         if method == "tree" { return observe(target, windowID) }
+        if method == "screenshot" {
+            guard #available(macOS 14.0, *) else { throw Failure("unsupported", "Requires macOS 14.") }
+            return try capture(target)
+        }
         let token = try string(params, "snapshotId")
         let id = try string(params, "elementId")
         guard let saved = snapshot, saved.windowID == windowID, saved.token == token,

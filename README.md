@@ -16,7 +16,7 @@ node dist/cli.js --help
 | 系统 | 依赖 | 当前范围 |
 |---|---|---|
 | [Windows x64](native/windows/README.md) | .NET Framework 4.x、交互桌面 | UIA 控件树、设值、调用、窗口截图、定向键鼠消息 |
-| [macOS](native/macos/README.md) | Xcode Command Line Tools、辅助功能授权 | Swift AX 控件树、设值和调用，已在 Apple Silicon 编译。权限和验收范围见平台说明 |
+| [macOS](native/macos/README.md) | Xcode Command Line Tools、辅助功能授权 | Swift AX 控件树、设值、调用和 macOS 14+ 单窗口截图，已在 Apple Silicon 编译。权限和验收范围见平台说明 |
 | [Linux](native/linux/README.md) | 系统 Python 3、PyGObject、AT-SPI 2、桌面 D-Bus | 可访问的控件树、可编辑文本与默认动作。已在 Debian 12 + Xvfb + GTK 3 验证 |
 
 ### 连接 Umeko Desktop

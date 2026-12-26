@@ -1,18 +1,38 @@
-# macOS Accessibility
+# macOS 单窗口助手
 
-在 Mac 上安装 Xcode Command Line Tools 和 Node.js 24，然后从工程根目录执行以下命令。
+需 Xcode Command Line Tools（macOS 14 或更新 SDK）与 Node.js 22.12+。从项目根目录运行：
 
 ```sh
 npm ci --ignore-scripts
 npm test
 npm run build:native
 node native/macos/smoke.mjs
+node native/macos/e2e.mjs
 ```
 
-首次命令只检查应用枚举协议。要验证窗口读取，请在系统设置的「隐私与安全性 → 辅助功能」中允许实际运行的测试宿主或助手，然后重新启动。准备一个单窗口、无敏感数据的测试应用，传入精确名称。
+编译器使用 `xcrun swiftc -swift-version 5 -O`。若 CLT 含两份正文相同的 SwiftBridging 定义，仅在本次编译中用临时 VFS overlay 隐藏旧定义，不改动系统文件。只读 smoke 默认只测试应用枚举协议，不输出应用名单。
+
+e2e 在临时目录编译单窗口 AppKit 应用，按可执行路径和 PID 选择。先通过 serve 和 MCP 拒绝请求，再由本地测试宿主直接向助手验证自己的窗口，退出时清理。默认允许因权限或缺少可信窗口而跳过操作，检查输出中的 SKIP。验收时选用下列严格模式：
 
 ```sh
-node native/macos/smoke.mjs "Fixture"
+node native/macos/e2e.mjs --require-ax
+node native/macos/e2e.mjs --capture
+node native/macos/e2e.mjs --expect-screen-denied
 ```
 
-第二条会读取两次控件树并验证快照正常轮换，不发送键鼠输入。撤销辅助功能授权后再运行，预期收到 `permission_required`。已接入 AXPress 和 AXValue 路径，仍需原生 Mac 上测试应用验证。应用名称来自系统本地化属性，角色直接采用 AX 角色名。当前返回 `unsupported` 的操作包括截图、坐标点击、滚动、键盘输入。后续可按 [交接清单](../../docs/handoff.md) 接入 ScreenCaptureKit。
+第一条验证安全输入框排除、过期快照、AXValue、AXPress 后的标题及关闭窗口。第二条另验单窗口 PNG 尺寸、改变窗口大小及最小化拒绝。第三条用于系统已撤销录屏许可的情形。授权主体是实际启动助手的宿主或系统列出的助手，在系统设置「隐私与安全性」中的「辅助功能」及「屏幕与系统音频录制」管理，更改后重新启动。助手仅检查现有权限，不自动申请。宿主的应用级同意仍需另外获得。
+
+macOS 14+ 使用 ScreenCaptureKit 的 desktopIndependentWindow 过滤器。仅处理一个可核实 AX 窗口且只有一个普通可共享窗口的进程，匹配 PID、进程启动标识、非空完整标题与边框坐标，复查窗口 ID、尺寸及像素比例。PNG 含窗口标题栏，无阴影和光标。最多 1200 万像素及 750 万字节 PNG。无法核实则拒绝，无桌面回退，坐标点击、滚动及键盘输入仍为 unsupported。
+
+## 签名
+
+测试编译使用工具链默认本地签名。具备开发者签名身份的构建机可在打包前固定助手标识并验证，使用钥匙串中已有的 Developer ID Application 身份：
+
+```sh
+codesign --force --options runtime --timestamp --identifier io.github.umeiko.umeko-cua.macos --sign "${SIGNING_IDENTITY:?}" bin/umeko-cua-macos
+codesign --verify --strict --verbose=2 bin/umeko-cua-macos
+```
+
+## 真机记录
+
+macOS 26.5.1 (25F80)，Apple Silicon arm64，Swift 6.2.4，Node 22.22.1，Codex 宿主经 Node 启动助手。原生构建、枚举、serve/MCP 拒绝、测试应用重启和旧进程标识拒绝通过。AXIsProcessTrusted 成功，未改动授权。该机测试应用返回的 AXWindows 项角色为 AXApplication，无法核实窗口，助手已过滤该项以避免遍历应用菜单。窗口树、AXValue、AXPress、过期快照、安全输入框、窗口关闭、录屏、遮挡、多屏、缩放、分辨率变化、最小化、系统撤权及 Developer ID 签名尚未验收。

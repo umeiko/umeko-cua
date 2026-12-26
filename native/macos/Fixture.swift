@@ -17,7 +17,7 @@ final class Fixture: NSObject {
         let button = NSButton(title: "Apply fixture", target: self, action: #selector(apply))
         button.frame = NSRect(x: 20, y: 20, width: 160, height: 32)
         for view in [field, secure, button] { window.contentView?.addSubview(view) }
-        window.orderFront(nil)
+
     }
 
     @objc func apply() {
@@ -30,23 +30,33 @@ final class Fixture: NSObject {
     }
 }
 
-let app = NSApplication.shared
-app.setActivationPolicy(.regular)
-let fixture = Fixture()
-DispatchQueue.main.async { fixture.report() }
-DispatchQueue.global().async {
-    while let command = readLine() {
-        DispatchQueue.main.async {
-            switch command {
-            case "close": fixture.window.close()
-            case "minimize": fixture.window.miniaturize(nil)
-            case "restore": fixture.window.deminiaturize(nil)
-            case "resize": fixture.window.setContentSize(NSSize(width: 420, height: 210))
-            default: break
+final class Delegate: NSObject, NSApplicationDelegate {
+    var fixture: Fixture?
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        app.mainMenu = NSMenu()
+        let fixture = Fixture()
+        self.fixture = fixture
+        fixture.window.orderFront(nil)
+        fixture.report()
+        DispatchQueue.global().async {
+            while let command = readLine() {
+                DispatchQueue.main.async {
+                    switch command {
+                    case "close": fixture.window.close()
+                    case "minimize": fixture.window.miniaturize(nil)
+                    case "restore": fixture.window.deminiaturize(nil)
+                    case "resize": fixture.window.setContentSize(NSSize(width: 420, height: 210))
+                    default: break
+                    }
+                    fixture.report()
+                }
             }
-            fixture.report()
+            DispatchQueue.main.async { app.terminate(nil) }
         }
     }
-    DispatchQueue.main.async { app.terminate(nil) }
 }
+let app = NSApplication.shared
+let delegate = Delegate()
+app.setActivationPolicy(.regular)
+app.delegate = delegate
 app.run()

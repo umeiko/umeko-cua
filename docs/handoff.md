@@ -1,5 +1,14 @@
 # 并行开发交接
 
+## 本轮验证记录
+
+- macOS 26.5.1 arm64 真机的构建、进程身份和授权测试通过。系统返回的测试窗口角色异常，已拒绝访问。详见 [Mac 记录](../native/macos/README.md)。
+- [Windows Server 2022 x64 CI](https://github.com/umeiko/umeko-cua/actions/runs/51933375325/job/160567265509) 在一次性 WinForms 和 WPF 应用通过了 UIA、遮挡截图、定向消息、只读拒写、超时退出和重新授权检查。未覆盖项见 [Windows 记录](../native/windows/README.md)。
+- [Ubuntu 24.04 x64 CI](https://github.com/umeiko/umeko-cua/actions/runs/51933375325/job/160567265081) 通过 6 项模拟测试和隔离 Xvfb 会话的 GTK 3、Qt 5 授权及操作回读。详见 [Linux 记录](../native/linux/README.md)。
+- 两个 CI 作业均运行了下述安装、测试、构建命令和离线包入口检查。未启动完整 Umeko Desktop 界面，未发布版本包。
+
+## 后续验收清单
+
 当前预览以 [协议 v1](protocol.md) 为共同边界。在每个平台先跑 `npm ci --ignore-scripts`、`npm test`、`npm run build:native`。原生助手只经管道接受可信宿主的请求。JS API 和原生能力应保持一致，尚未实现的方法要明确返回错误。若要修改协议，先同步更新共享校验与契约测试。
 
 ## 任务 A · macOS

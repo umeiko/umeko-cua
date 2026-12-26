@@ -35,7 +35,7 @@
 | typeText | appId, windowId, text | {dispatched:true} |
 | pressKey | appId, windowId, key, modifiers? | {dispatched:true} |
 
-原生响应直接使用 result 或 error，沿用请求的数字 id。窗口标识、快照标识、元素标识全部视为不可解析字符串。坐标基于最近一张该窗口客户区截图的物理像素。宿主在发出任一输入操作前使该窗口的树和截图同时失效。重复使用会收到 stale_snapshot 或 stale_frame。重新枚举窗口时也会清除观察记录。若助手未确认 dispatched 为 true，宿主返回 uncertain。操作后重新读取树、截图或窗口标题来核对预期变化。只可重复观察，不要自动重放操作。原生层不得回退为全桌面截图、真实系统键鼠或自动抢焦点。不支持的操作显式返回 `unsupported`。
+原生响应直接使用 result 或 error，沿用请求的数字 id。窗口标识、快照标识、元素标识全部视为不可解析字符串。Windows 输入坐标基于最近一张该窗口客户区截图的物理像素。macOS 14 及以上版本的单窗口截图包含窗口边框，按屏幕缩放比输出物理像素，不支持坐标输入。宿主在发出任一输入操作前使该窗口的树和截图同时失效。重复使用会收到 stale_snapshot 或 stale_frame。重新枚举窗口时也会清除观察记录。若助手未确认 dispatched 为 true，宿主返回 uncertain。操作后重新读取树、截图或窗口标题来核对预期变化。只可重复观察，不要自动重放操作。原生层不得回退为全桌面截图、真实系统键鼠或自动抢焦点。不支持的操作显式返回 `unsupported`。
 
 ```json
 {"id":1,"method":"listApps","params":{}}
