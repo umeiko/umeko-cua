@@ -54,11 +54,12 @@ function lines(proc) {
 async function probe(monitor, file, wpf) {
   const sampler = spawn(monitor, [], { windowsHide: true });
   const readings = lines(sampler);
-  let engine, fixture;
+  let engine, fixture, actionMonitor, actionReadings;
   const watchdog = setTimeout(() => {
     engine?.kill();
     fixture?.kill();
     sampler.kill();
+    actionMonitor?.kill();
   }, 45000);
   try {
     assert.equal((await readings.next()).value, "ready");
@@ -131,6 +132,13 @@ async function probe(monitor, file, wpf) {
     await run(
       `const win=(await app.getWindows()).find(w=>w.title==="${title}")`,
     );
+    // Separate fixture startup/teardown from the complete UIA operation.
+    // Check the target PID as well as changes, so an already-active fixture fails.
+    actionMonitor = spawn(monitor, [String(fixture.pid)], {
+      windowsHide: true,
+    });
+    actionReadings = lines(actionMonitor);
+    assert.equal((await actionReadings.next()).value, "ready");
     await until(
       `(await win.tree()).elements.some(e=>e.name==="${editor}")`,
       "editor",
@@ -155,8 +163,17 @@ async function probe(monitor, file, wpf) {
     await run(`await (${item}).select()`);
     await until(`(${item}).selected===true`, "selected item");
     assert.equal(grants, 1);
+    await sleep(200);
+    actionMonitor.stdin.end();
+    const actionStats = JSON.parse((await actionReadings.next()).value);
+    console.log(wpf ? "WPF UIA" : "WinForms UIA", actionStats);
+    assert.ok(actionStats.samples > 1);
+    assert.equal(actionStats.targetForeground, 0);
+    assert.equal(actionStats.foregroundChanges, 0);
+    assert.equal(actionStats.cursorChanges, 0);
   } finally {
     try {
+      await stop(actionMonitor);
       await stop(engine);
       await stop(fixture);
       sampler.stdin.end();
