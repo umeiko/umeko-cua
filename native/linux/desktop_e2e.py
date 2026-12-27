@@ -198,7 +198,8 @@ def exercise(engine, directory, title, keep_open):
     run("two windows", "const pair=await app.getWindows();"
         f"const target=pair.find(w=>w.title==={json.dumps(title)});"
         f"const cover=pair.find(w=>w.title==={json.dumps(title + ' cover')});await cover.tree()")
-    run("retired handle", "await win.tree()", errors=("denied",))
+    # Re-enumeration retires the old handle without revoking the app grant.
+    run("retired handle", "await win.tree()", errors=("stale_window",))
     screenshot(engine, "target", clicked, covered=True)
     fixture.send_signal(signal.SIGUSR2)
     final = wait("cover removal", lambda s: not s["covered"])
