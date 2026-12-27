@@ -281,12 +281,24 @@ final class Desktop {
         let item = try hit(target,p)
         let press = canPress(item)
         let front = { target.app.isActive && attribute(target.window,kAXMainAttribute) as? Bool == true }
+        let sessionControl = params["sessionControl"] as? Bool == true
         if !press {
+            // Only raise the already resolved target. Recheck the foreground hit
+            // and captured pixels after activation before dispatching any input.
+            if sessionControl && !front() {
+                _ = target.app.activate(options: [])
+                AXUIElementPerformAction(target.window, kAXRaiseAction as CFString)
+                let deadline = Date(timeIntervalSinceNow: 0.7)
+                while !front() && Date() < deadline {
+                    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+                }
+            }
             guard front(), same(try hit(target,p,system:true),item) else {
-                throw Failure("foreground_required","Ask the user to bring the selected window forward, then take a new screenshot.")
+                throw Failure("foreground_required","Cannot verify the selected window in front. Ask the user to bring it forward, then observe it again.")
             }
         }
-        try indicator.show(old.rect,point:p,title:press ? "正在点击控件" : "向当前窗口发送一次点击",ask:!press)
+        let ask = !press && !sessionControl
+        try indicator.show(old.rect, point:p, title:ask ? "向当前窗口发送一次点击" : "正在点击控件", ask:ask)
         let now = try capture(target,key)
         guard old.number == now.number, old.title == now.title, old.rect == now.rect,
               old.image.width == now.image.width, old.image.height == now.image.height,
@@ -299,16 +311,24 @@ final class Desktop {
             }
             return ["dispatched":true,"via":"AXPress"]
         }
-        // Explicit one-shot permission. Never post to the global event stream.
+        // Never post to the global event stream.
         let pid = target.app.processIdentifier
+        // CGEvent(mouseEventSource:...) sent to a PID arrives with windowNumber 0.
+        // AppKit cannot resolve another process's window to convert its coordinates:
+        // supply the top-left offset in the window, flipped about the main screen.
+        // Changing CGEvent.location afterwards would discard this local position.
+        let local = NSPoint(x: p.x - now.rect.minX,
+                            y: CGDisplayBounds(CGMainDisplayID()).height - (p.y - now.rect.minY))
+        func mouse(_ type: NSEvent.EventType) -> CGEvent? {
+            NSEvent.mouseEvent(with:type, location:local, modifierFlags:[],
+                timestamp:ProcessInfo.processInfo.systemUptime, windowNumber:Int(now.number),
+                context:nil, eventNumber:0, clickCount:1, pressure:type == .leftMouseDown ? 1 : 0)?.cgEvent
+        }
         guard front(), same(try hit(target,p,system:true),item),
               !CGEventSource.buttonState(.combinedSessionState,button:.left),
-              let down = CGEvent(mouseEventSource:nil,mouseType:.leftMouseDown,mouseCursorPosition:p,mouseButton:.left),
-              let up = CGEvent(mouseEventSource:nil,mouseType:.leftMouseUp,mouseCursorPosition:p,mouseButton:.left)
+              let down = mouse(.leftMouseDown), let up = mouse(.leftMouseUp)
         else { throw stale }
         for event in [down,up] {
-            event.flags = []
-            event.setIntegerValueField(.mouseEventClickState,value:1)
             event.postToPid(pid)
         }
         return ["dispatched":true,"via":"process","verify":true]
@@ -319,7 +339,7 @@ final class Desktop {
         if method == "listApps" {
             return applications().map { (id, app) in ["id":id, "name":app.localizedName ?? id] }
         }
-        guard ["getWindows", "tree", "invoke", "setValue", "screenshot", "click"].contains(method) else {
+        guard ["getWindows", "tree", "invoke", "setValue", "screenshot", "readScreen", "click"].contains(method) else {
             throw Failure("unsupported", "No scrolling or keyboard input backend on macOS.")
         }
         let appID = try string(params, "appId")
@@ -339,11 +359,20 @@ final class Desktop {
             throw Failure("stale_window", "Select this application's window again.")
         }
         if method == "tree" { return observe(target, windowID) }
-        if method == "screenshot" || method == "click" {
+        if method == "screenshot" || method == "readScreen" || method == "click" {
             guard #available(macOS 14.0, *) else { throw Failure("unsupported", "Requires macOS 14.") }
             if method == "click" { return try click(target,windowID,params) }
             frame = nil
             let shot = try capture(target,windowID)
+            if method == "readScreen" {
+                try indicator.show(shot.rect, point:nil, title:"正在读取窗口文字", duration:0.38)
+                let labels: [Object]
+                do { labels = try screenLabels(shot.image) }
+                catch { throw Failure("unavailable","Window text recognition failed. Use win.tree() or win.screenshot().") }
+                frame = shot
+                return ["frameId":shot.token, "width":shot.image.width, "height":shot.image.height,
+                        "labels":labels, "active":target.app.isActive]
+            }
             guard let png = NSBitmapImageRep(cgImage:shot.image).representation(using:.png,properties:[:]),
                   png.count <= 7500000 else { throw Failure("unavailable","Window PNG too large.") }
             try indicator.show(shot.rect,point:nil,title:"正在查看窗口",duration:0.38)

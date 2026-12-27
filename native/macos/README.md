@@ -24,7 +24,9 @@ node native/macos/e2e.mjs --expect-screen-denied
 
 macOS 14+ 使用 ScreenCaptureKit 的 desktopIndependentWindow 过滤器。仅处理一个可核实 AX 窗口且只有一个可见的普通可共享窗口的进程，匹配 PID、进程启动标识、非空完整标题与边框坐标，复查窗口 ID、尺寸及像素比例。PNG 含窗口标题栏，无阴影和光标。最多 1200 万像素及 750 万字节 PNG。无法核实则拒绝，无桌面回退，滚动及键盘输入仍为 unsupported。
 
-使用 `inspect(await win.screenshot())` 返回图片，按原图像素调用 `await win.click([x,y])`。截图最多有效 60 秒，仅用一次。复核窗口、局部图像和辅助功能命中对象后优先 AXPress。没有该动作时，仅在目标是前台主窗口且用户在提示条手动确认后才向目标 PID 投递一次点击，8 秒无响应即停止。不移动系统鼠标。停止后需重置会话。仅投递不代表成功，务必重新观察。
+使用 `inspect(await win.screenshot())` 返回图片，按原图像素调用 `await win.click([x,y])`。截图最多有效 60 秒，仅用一次。复核窗口、局部图像和辅助功能命中对象后优先 AXPress。没有该动作时，已获会话授权的桌面宿主可以将目标窗口置前。仅在前台、窗口身份和命中位置复核通过后，向目标 PID 投递带窗口号的事件。蓝框与「停止」始终保留。未传递会话授权的宿主仍需在提示条单次确认，8 秒无响应即停止。不移动系统鼠标。停止后需重置会话。仅投递不代表成功，务必重新观察。
+
+自绘界面可使用 `let win = await cua.getWindow("应用名"); inspect(await win.readScreen())`。Vision 在本机识别单窗口画面，返回文字及原图像素中心。核对目标后执行 `await win.clickText("标签"); inspect(await win.readScreen())`。仅忽略空白，匹配缺失或重复均不会点击。截图和文字观察共享同一份帧校验。
 
 ## 签名
 

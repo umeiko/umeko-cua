@@ -28,7 +28,7 @@ export const installSdk = String.raw`
   function windowHandle(appId, info) {
     const windowId = info.id;
     const send = (method, params) => call(method, { ...params, appId, windowId });
-    let currentSnapshot, currentFrame;
+    let currentSnapshot, currentFrame, screenLabels;
 
     async function tree() {
       const result = await send("tree");
@@ -61,16 +61,33 @@ export const installSdk = String.raw`
       });
     }
 
-    async function screenshot() {
-      const result = await send("screenshot");
+    async function observe(method) {
+      currentFrame = screenLabels = undefined;
+      const result = await send(method);
       currentFrame = result.frameId;
+      if (method === "readScreen") screenLabels = result.labels;
       return result;
     }
 
+    const screenshot = () => observe("screenshot");
+    const readScreen = () => observe("readScreen");
+
+    function clickText(text) {
+      if (!screenLabels) throw new Error("Read win.readScreen() first, then use an exact visible label");
+      const clean = s => s.replace(/\s+/g, "");
+      if (typeof text !== "string" || !clean(text)) throw new TypeError("Expected a non-empty label");
+      const label = unique(screenLabels.filter(item => clean(item.text) === clean(text)), "screen label");
+      return pointer("click", label.point);
+    }
+
     function pointer(method, point, delta) {
-      if (!currentFrame) throw new Error("Take win.screenshot() before using coordinates");
-      if (!Array.isArray(point) || point.length !== 2) throw new TypeError("Expected [x, y]");
-      return send(method, { x: point[0], y: point[1], frameId: currentFrame, delta });
+      if (!currentFrame) throw new Error("Take win.screenshot() or win.readScreen() before using coordinates");
+      if (!Array.isArray(point) && point && typeof point === "object") point = [point.x, point.y];
+      if (!Array.isArray(point) || point.length !== 2 || !point.every(Number.isInteger))
+        throw new TypeError("Expected [x, y] in integer window image pixels, not fractions or desktop coordinates");
+      const frameId = currentFrame;
+      screenLabels = undefined;
+      return send(method, { x: point[0], y: point[1], frameId, delta });
     }
 
     return {
@@ -80,7 +97,7 @@ export const installSdk = String.raw`
       select: id => action("select", currentSnapshot, id),
       invoke: id => action("invoke", currentSnapshot, id),
       setValue: (id, value) => action("setValue", currentSnapshot, id, value),
-      screenshot, getScreenshot: screenshot,
+      screenshot, getScreenshot: screenshot, readScreen, clickText,
       click: point => pointer("click", point),
       scroll: (point, delta) => pointer("scroll", point, delta),
       typeText: text => send("typeText", { text }),
@@ -109,7 +126,8 @@ export const installSdk = String.raw`
     return { ...info, getWindows, getWindow };
   }
 
-  defineProperty(root, "cua", { value: Object.freeze({ listApps, getApp }) });
+  const getWindow = async name => (await getApp(name)).getWindow();
+  defineProperty(root, "cua", { value: Object.freeze({ listApps, getApp, getWindow }) });
   defineProperty(root, "inspect", { value: inspect });
   return (name, get, set) => defineProperty(root, name, { get, set, configurable: true });
 }

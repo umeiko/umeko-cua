@@ -279,3 +279,69 @@ for (const method of ["toggle", "select"]) {
     },
   );
 }
+
+test("only the host can grant session clicks, tied to the current observation", async (t) => {
+  const { create } = fixture();
+  const backend = create();
+  const original = backend.request;
+  const clicks = [];
+  let labels = [
+    { text: "相册 / 实时", point: [39, 467] },
+    { text: "未连接", point: [714, 62] },
+  ];
+  let frame = 0;
+  backend.request = async (method, params) => {
+    if (method === "readScreen") return { frameId: "f" + ++frame, labels };
+    if (method === "click") {
+      clicks.push(params);
+      return { dispatched: true };
+    }
+    return original(method, params);
+  };
+  let asks = 0;
+  const session = new Session(
+    async () => (++asks === 1 ? "session" : true),
+    () => backend,
+  );
+  t.after(() => session.reset());
+  const run = (code) => session.run({ code });
+  const open =
+    'let win = await cua.getWindow("Fixture"); inspect(await win.readScreen())';
+  const first = await run(open);
+  assert.match(first.content[0].text, /未连接/);
+  await assert.rejects(run("await win.click([0.1,0.7])"), /integer/);
+  await assert.rejects(run('await win.clickText("实时")'), /not found/);
+  assert.equal(clicks.length, 0);
+  await run('await win.clickText("相册/实时")');
+  await assert.rejects(run('await win.clickText("相册/实时")'), /readScreen/);
+  assert.deepEqual(clicks[0], {
+    appId: "/test/fixture",
+    windowId: "w",
+    frameId: "f1",
+    x: 39,
+    y: 467,
+    sessionControl: true,
+  });
+  assert.throws(() => validate("click", clicks[0]), { code: "invalid_params" });
+  labels = [...labels, { text: "相册/实时", point: [9, 9] }];
+  await assert.rejects(
+    run('await win.readScreen(); await win.clickText("相册/实时")'),
+    /Ambiguous/,
+  );
+  assert.equal(clicks.length, 1);
+  assert.equal(asks, 1);
+  session.reset();
+  await run(open);
+  await run("await win.click({x: 39, y: 467})");
+  assert.equal(asks, 2);
+  assert.equal(clicks[1].sessionControl, undefined);
+  assert.equal(clicks[1].y, 467);
+  const request = backend.request;
+  backend.request = (method, params) =>
+    method === "getWindows"
+      ? [{ id: "new", title: "new" }]
+      : request(method, params);
+  await run('await cua.getWindow("Fixture")');
+  await assert.rejects(run("await win.tree()"), { code: "stale_window" });
+  assert.equal(asks, 2);
+});

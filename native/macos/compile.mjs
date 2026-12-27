@@ -65,7 +65,11 @@ let cursorArt = CursorArt(
 )
 `,
       );
-      files.push(join(dirname(source), "Indicator.swift"), cursor);
+      files.push(
+        join(dirname(source), "Indicator.swift"),
+        join(dirname(source), "ScreenLabels.swift"),
+        cursor,
+      );
     }
     execFileSync("xcrun", ["swiftc", ...args, ...files, "-o", output], {
       stdio: "inherit",

@@ -32,6 +32,14 @@ async function command(value) {
   await delay(250);
   return JSON.parse(line.value);
 }
+async function assertNoOverlay(action) {
+  await delay(120);
+  assert.equal(
+    await command("overlays " + native.child.pid),
+    0,
+    "Floating window still visible after " + action,
+  );
+}
 async function start() {
   fixture = spawn(executable, [], { stdio: ["pipe", "pipe", "inherit"] });
   lines = createInterface({ input: fixture.stdout })[Symbol.asyncIterator]();
@@ -139,7 +147,23 @@ async function exercise(appId, size) {
     await assert.rejects(click(buttonFrame), {code:"stale_frame"});
     await assert.rejects(click(await capture(size), 82), {code:"unavailable"});
     await assert.rejects(click(await capture(size), 36, 320), {code:"invalid_params"});
+    const screen = await request("readScreen", target);
+    await assertNoOverlay("readScreen");
+    assert.deepEqual([screen.width, screen.height], size);
+    const label = screen.labels.find((item) => item.text === "LIVE");
+    assert.ok(label, "The canvas label should be readable");
+    const [x, y] = label.point;
+    const canvasClick = () =>
+      request("click", {
+        ...target, x, y, frameId: screen.frameId, sessionControl: true,
+      });
+    assert.equal((await canvasClick()).via, "process");
+    await assertNoOverlay("canvas click");
+    assert.equal((await tree()).elements[0].name, "Canvas clicked");
+    await assert.rejects(canvasClick(), { code: "stale_frame" });
+    console.log("PASS local text, session-authorized PID click and canvas readback");
     const beforeResize = await capture(size);
+    await assertNoOverlay("screenshot");
     const resized = await command("resize");
     await assert.rejects(click(beforeResize));
     console.log("PASS pixel click title readback, replay, secure field, bounds and resize rejection");

@@ -16,12 +16,12 @@ node dist/cli.js --help
 | 系统 | 依赖 | 当前范围 |
 |---|---|---|
 | [Windows x64](native/windows/README.md) | .NET Framework 4.8 SDK (x64 TlbImp)、交互桌面 | UIA 控件树、设值、调用、窗口截图、定向键鼠消息 |
-| [macOS](native/macos/README.md) | Xcode Command Line Tools、辅助功能授权 | Swift AX 控件树、设值和调用。macOS 14+ 支持单窗口截图与视觉点击，前台定点点击需要逐次确认。权限和验收范围见平台说明 |
+| [macOS](native/macos/README.md) | Xcode Command Line Tools、辅助功能授权 | Swift AX 控件树、设值和调用。macOS 14+ 支持单窗口截图与视觉点击，支持窗口文字定位与会话授权。权限和验收范围见平台说明 |
 | [Linux](native/linux/README.md) | 系统 Python 3、PyGObject、AT-SPI 2、会话 D-Bus，构建另需 C++17 和 X11 开发库 | AT-SPI 控件及文本操作，X11 单窗口截图与定向输入。Qt 滚轮及 Wayland 截图和定向键鼠受限 |
 
 ### 连接 Umeko Desktop
 
-在 Umeko Desktop 设置的「桌面控制」中安装或更新随应用提供的组件，然后新建本机对话。首次访问每个应用前需要确认授权。开发时也可以在启动 Desktop 前，将 `UMEKO_CUA_ENTRY` 指向自己审查或构建的 `dist/cli.js` 绝对路径。
+在 Umeko Desktop 设置的「桌面控制」中安装或更新随应用提供的组件，然后新建本机对话。首次使用需确认会话控制范围。新版桌面宿主已取得会话授权时，同一会话内无需逐次确认点击。开发时也可以在启动 Desktop 前，将 `UMEKO_CUA_ENTRY` 指向自己审查或构建的 `dist/cli.js` 绝对路径。
 
 ### 连接 MCP
 

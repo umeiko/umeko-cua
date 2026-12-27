@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 
 // The transparent decoration and the interactive strip are separate so the
 // decoration never steals input. Coordinates supplied by AX use top-left.
@@ -109,6 +110,8 @@ final class Indicator {
         button("停止",78,#selector(ControlStrip.stopNow))
         if ask { button("仅允许这次",178,#selector(ControlStrip.allowOnce)) }
         for panel in [decoration,strip] {
+            panel.animationBehavior = .none
+            panel.isReleasedWhenClosed = false
             panel.isOpaque = false
             panel.backgroundColor = .clear
             panel.level = .floating
@@ -116,7 +119,13 @@ final class Indicator {
             panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary]
             panel.orderFrontRegardless()
         }
-        defer { strip.orderOut(nil); decoration.orderOut(nil) }
+        defer {
+            strip.close()
+            decoration.close()
+            // The main thread may block on stdin indefinitely after this
+            // request. Commit the removals before returning to the caller.
+            CATransaction.flush()
+        }
         guard cursorArt != nil || point == nil else { throw Failure("unavailable","Cursor unavailable") }
         let start = ProcessInfo.processInfo.systemUptime
         let seconds = ask ? 8 : duration

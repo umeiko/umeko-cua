@@ -1,6 +1,6 @@
 {
   "name": "umeko-cua",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "private": true,
   "description": "Desktop automation for Umeko and MCP clients",
   "license": "MIT",

@@ -37,12 +37,17 @@ export type Application = z.infer<typeof App>;
 export const Windows = z
   .array(z.object({ id, title: z.string().max(8192) }))
   .max(4096);
-export const Consent = z.strictObject({ requestId: id, allowed: z.boolean() });
+export const Consent = z.strictObject({
+  requestId: id,
+  allowed: z.boolean(),
+  sessionControl: z.literal(true).optional(),
+});
 export const operations = {
   listApps: z.strictObject({}),
   getWindows: z.strictObject(app),
   tree: z.strictObject(window),
   screenshot: z.strictObject(window),
+  readScreen: z.strictObject(window),
   invoke: z.strictObject(element),
   toggle: z.strictObject(element),
   select: z.strictObject(element),

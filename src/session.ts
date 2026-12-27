@@ -11,7 +11,10 @@ import {
   type Application,
 } from "./protocol.js";
 
-export type Ask = (app: Application, signal: AbortSignal) => Promise<boolean>;
+// Only the host approval channel may grant scoped process clicks. The ordinary
+// per-app grant (including MCP elicitation) retains the native one-shot prompt.
+export type Grant = boolean | "session";
+export type Ask = (app: Application, signal: AbortSignal) => Promise<Grant>;
 
 // No authority comes from the JS guest. Grant only an enumerated application identity
 // and restrict every subsequent request to windows issued for that identity.
@@ -20,7 +23,7 @@ export class Session {
   private runtime?: CuaRuntime;
   private current?: AbortController;
   private apps = new Map<string, Application>();
-  private grants = new Set<string>();
+  private grants = new Map<string, true | "session">();
   private windows = new Map<
     string,
     Map<
@@ -117,12 +120,12 @@ export class Session {
       if (!this.grants.has(id)) {
         const allowed = await this.ask({ ...app }, signal);
         signal.throwIfAborted();
-        if (allowed !== true)
+        if (allowed !== true && allowed !== "session")
           throw new CuaError(
             "denied",
             "Application access denied. Stop using this application.",
           );
-        this.grants.add(id);
+        this.grants.set(id, allowed);
       }
       // Retire existing handles even when refreshing the enumeration fails.
       this.windows.delete(id);
@@ -131,9 +134,18 @@ export class Session {
       return windows;
     }
     const observation = this.windows.get(id)?.get(params.windowId as string);
-    if (!this.grants.has(id) || !observation)
+    if (!this.grants.has(id))
       throw new CuaError("denied", "Select an authorized window first");
-    if (method === "tree" || method === "screenshot") {
+    if (!observation)
+      throw new CuaError(
+        "stale_window",
+        "Select a current window with app.getWindow()",
+      );
+    if (
+      method === "tree" ||
+      method === "screenshot" ||
+      method === "readScreen"
+    ) {
       const tree = method === "tree";
       const key = tree ? "snapshot" : "frame";
       observation[key] = undefined;
@@ -148,6 +160,9 @@ export class Session {
       throw new CuaError("stale_snapshot", "Read the window tree again");
     if (params.frameId && params.frameId !== observation.frame)
       throw new CuaError("stale_frame", "Capture a new window frame");
+    // This field is not accepted by validate() from guest code.
+    if (method === "click" && this.grants.get(id) === "session")
+      params.sessionControl = true;
     // Input may reach the app even when the helper reports an error.
     observation.snapshot = observation.frame = undefined;
     const result = await call();

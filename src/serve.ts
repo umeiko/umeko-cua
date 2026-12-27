@@ -1,18 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { readLines } from "./native.js";
-import { Session } from "./session.js";
+import { Session, type Grant } from "./session.js";
 import { Consent, CuaError, reason } from "./protocol.js";
 
 export function serve() {
   const send = (message: unknown) =>
     process.stdout.write(JSON.stringify(message) + "\n");
-  const waiting = new Map<string, (allow: boolean) => void>();
+  const waiting = new Map<string, (allow: Grant) => void>();
   const session = new Session(
     (app, signal) =>
-      new Promise<boolean>((resolve) => {
+      new Promise<Grant>((resolve) => {
         const requestId = randomUUID();
         const abort = () => finish(false);
-        function finish(allow: boolean) {
+        function finish(allow: Grant) {
           waiting.delete(requestId);
           signal.removeEventListener("abort", abort);
           resolve(allow);
@@ -21,7 +21,12 @@ export function serve() {
         signal.addEventListener("abort", abort, { once: true });
         send({
           method: "approval",
-          params: { requestId, appId: app.id, name: app.name },
+          params: {
+            requestId,
+            appId: app.id,
+            name: app.name,
+            supportsSessionControl: true,
+          },
         });
       }),
   );
@@ -49,7 +54,11 @@ export function serve() {
       if (msg?.method === "approvalResult") {
         const parsed = Consent.safeParse(msg.params);
         if (parsed.success)
-          waiting.get(parsed.data.requestId)?.(parsed.data.allowed);
+          waiting.get(parsed.data.requestId)?.(
+            parsed.data.allowed && parsed.data.sessionControl
+              ? "session"
+              : parsed.data.allowed,
+          );
         return;
       }
       if (!Number.isSafeInteger(msg?.id))
