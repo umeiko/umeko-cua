@@ -11,20 +11,25 @@
 | `screenshot` | XComposite 单窗口客户区 PNG | `unsupported` |
 | `click`、`scroll` | 向已验证的客户窗口发送定向消息。Qt 拒绝滚轮 | `unsupported` |
 | `pressKey` | 仅聚焦控件和 X11 焦点都属于目标时发送 | `unsupported` |
+| `cua.getDisplay()` | 本机桌面授权后可整屏截图、点击、滚动、输入文本及组合键 | `unsupported` |
 
 - 首选控件操作。每棵树最多访问 1000 个节点，深度不超过 24，每层每个控件至多取 256 个子节点。单个会话只保留最近 8 个窗口的控件快照。检查控件所属进程、窗口、角色和名称，跳过密码控件及其子树。截图仍可能包含敏感内容。
 - `setValue` 覆盖整个可编辑字段。`typeText` 在光标处插入，支持可核对的单行选区替换。只读、多选、富文本选区或无法验证焦点时拒绝。分别处理 GTK 的 UTF-8 字节数和 Qt 5 的 UTF-16 长度，不读写系统剪贴板。
 - 截图前复查 AT-SPI 窗口、XRes 1.2 提供的本地进程身份、标题唯一性和屏幕矩形。允许客户区或带窗口装饰的矩形及常见缩放，映射不唯一时拒绝。上限为 16,777,216 像素及 8 MiB PNG。有独立窗口缓冲区时可截取被覆盖的客户区。无法证明无遮挡时返回 `window_obscured`，不会截取整屏。
 - 坐标取自当前窗口最近一次截图的物理像素，左上角为原点。单纯平移后重新计算位置，尺寸或目标变化时重新截图。任一输入都会使该窗口的树和帧失效。`scroll` 的正值向上，每 120 单位一格，非零余量进一格。
-- 使用 XSendEvent 定向投递，不移动真实鼠标、不调用全局键鼠、不请求激活。非 GTK 窗口须已聚焦才能点击。[Qt 5 XCB 的鼠标处理](https://github.com/qt/qtbase/blob/5.15/src/plugins/platforms/xcb/qxcbwindow.cpp#L1796-L1836)在 XI 2.1 下忽略传统滚轮消息，并可能在点击时请求激活。因此 Qt 滚轮保守返回 `unsupported`。`pressKey` 接受字母、数字、方向键（如 `ArrowLeft`）、Enter、Tab、Escape、Space、Backspace、Delete、Insert、Home、End、PageUp、PageDown，支持 Ctrl、Shift、Alt 消息标志。应用可能忽略消息。`dispatched` 只表示已派发，下一步应读取界面核实，不能自动重放。
+- 单窗口使用 XSendEvent 定向投递，不移动真实鼠标、不调用全局键鼠、不请求激活。非 GTK 窗口须已聚焦才能点击。[Qt 5 XCB 的鼠标处理](https://github.com/qt/qtbase/blob/5.15/src/plugins/platforms/xcb/qxcbwindow.cpp#L1796-L1836)在 XI 2.1 下忽略传统滚轮消息，并可能在点击时请求激活。因此 Qt 滚轮保守返回 `unsupported`。`pressKey` 接受字母、数字、方向键（如 `ArrowLeft`）、Enter、Tab、Escape、Space、Backspace、Delete、Insert、Home、End、PageUp、PageDown，支持 Ctrl、Shift、Alt 消息标志。应用可能忽略消息。`dispatched` 只表示已派发，下一步应读取界面核实，不能自动重放。
 - [Wayland ScreenCast 门户](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html)的流标识和可选 mapping_id 不能单独证明所选来源对应授权的 AT-SPI 窗口。当前不打开 PipeWire 流，也不借 XWayland 回退。后续需要可核验的绑定、授权撤销及断流测试。
+
+## 桌面整屏模式
+
+在本机 Desktop 会话中授予整屏访问后，使用 `cua.listDisplays()` 查询显示器。每次操作前先查看 `screen.screenshot()`，按返回图像的坐标点击或滚动。此模式使用 XTest 移动系统鼠标及发送按键，通过 AT-SPI 在聚焦的可编辑控件中输入 Unicode。浮条可随时停止操作。单窗口指令不会自动升级为整屏操作，MCP 无此接口。
 
 ## 构建和独立打包
 
 在 Debian 或 Ubuntu 上使用 Node.js 22.12 以上和系统 Python 3。下列命令在仓库根目录执行。构建目录所在文件系统需支持 npm 的符号链接。
 
 ```sh
-sudo apt-get install python3-gi gir1.2-atspi-2.0 at-spi2-core g++ pkg-config \
+sudo apt-get install python3-gi python3-gi-cairo gir1.2-gtk-3.0 libxtst6 gir1.2-atspi-2.0 at-spi2-core g++ pkg-config \
     libx11-dev libxext-dev libxcomposite-dev libxfixes-dev libxres-dev libpng-dev
 npm ci --ignore-scripts
 npm test

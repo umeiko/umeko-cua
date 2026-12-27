@@ -1,4 +1,4 @@
-import { mkdirSync, copyFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -58,10 +58,21 @@ switch (process.platform) {
       "-o",
       join(out, "umeko-cua-x11.so"),
     ]);
-    copyFileSync(
-      join(base, "native/linux/umeko_cua.py"),
+    // A single, checksummed Python zip application. -I keeps user paths
+    // out of sys.path. Do not install modules in the target's environment.
+    run("/usr/bin/python3", [
+      "-I",
+      "-c",
+      `
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as archive:
+    archive.writestr("__main__.py", "from umeko_cua import main\\nmain()\\n")
+    for name in ("umeko_cua.py", "screen.py"):
+        archive.write("native/linux/" + name, name)
+    archive.write("native/macos/YanamiPortrait.png", "YanamiPortrait.png")
+`,
       join(out, "umeko-cua-linux.py"),
-    );
+    ]);
     break;
   }
   default:

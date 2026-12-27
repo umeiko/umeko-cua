@@ -30,7 +30,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y g++ pkg-config libx11-dev libxext-dev libxcomposite-dev \
             libxfixes-dev libxres-dev libpng-dev python3-pyqt5 python3-pil python3-gi \
-            gir1.2-atspi-2.0 gir1.2-gtk-3.0 at-spi2-core libatk-adaptor dbus-x11 \
+            gir1.2-atspi-2.0 gir1.2-gtk-3.0 python3-gi-cairo libxtst6 at-spi2-core libatk-adaptor dbus-x11 \
             xvfb xauth x11-utils openbox
       - run: npm run build:native
       # D-Bus activates AT-SPI services with the environment it inherited.
@@ -81,7 +81,7 @@ jobs:
             sleep 0.1
           done
           xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id'
-          /usr/bin/python3 native/linux/desktop_e2e.py \
+          UMEKO_TEST_XVFB_DISPLAY=1 /usr/bin/python3 native/linux/desktop_e2e.py \
             --cli out/check/dist/cli.js --output out/desktop-test
           /usr/bin/python3 native/linux/qt_e2e.py \
             --cli out/check/dist/cli.js --output out/qt-test

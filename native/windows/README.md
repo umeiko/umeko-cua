@@ -32,17 +32,26 @@ the helper and its tokens. Avoid replaying actions with uncertain results.
   and descendants. No field values are requested. App-provided labels, window
   titles and screenshots may still contain sensitive material.
 - screenshot asks the selected window to render its client via PrintWindow.
-  GPU or protected surfaces may be blank. The helper never captures the
-  desktop. Limits are 12 megapixels and 15 MiB of encoded PNG data. For click
+  GPU or protected surfaces may be blank. This window method never falls back to desktop capture. Limits are 12 megapixels and 15 MiB of encoded PNG data. For click
   or scroll pass frameId and physical client pixel x and y. A positive wheel
   delta of 120 scrolls up one notch. Capture again after each action. A frame
   checks target, size and DPI, but application content can change meanwhile.
 - typeText and pressKey require a focused control in the selected window.
   Posted messages can be ignored by the application. A covered button may
   reject clicks even if UIA invoke works. Verify resulting state after actions.
-  Modifier chords are unsupported. The helper never requests foreground
-  activation, moves the pointer or uses global input injection. A target may
+  Window-directed messages do not synthesize modifier chords or move the pointer. A target may
   itself change focus while processing requests.
+
+## Desktop display control
+
+With a local Desktop display grant, `win.focus()` requests foreground activation.
+The separate display interface uses physical monitor bounds and scales the preview
+to at most 1024 pixels on its longest edge. Each observation authorizes one
+input for up to 60 seconds. Pointer dispatch checks the visible application,
+foreground and target patch before sending absolute virtual-desktop coordinates.
+Keyboard dispatch requires a non-password focused control on the selected display.
+It supports Unicode and Ctrl, Shift and Alt chords. The indicator runs on a
+dedicated STA so Stop stays responsive between requests. MCP has no display grant.
 
 ## Integration checks and recovery
 

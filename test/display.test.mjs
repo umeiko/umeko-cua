@@ -54,13 +54,15 @@ function fixture(t, platform = "darwin") {
   };
 }
 
-test("MCP, older desktop, AX-only and non-Mac sessions have no display methods", async (t) => {
+test("MCP, older desktop, AX-only and Wayland sessions have no display methods", async (t) => {
   for (const [platform, grant, desktop] of [
     ["darwin", false, false],
     ["darwin", true, false],
     ["darwin", false, true],
     ["mac-ax", true, true],
-    ["win32", true, true],
+    ["linux", true, true],
+    ["win32", true, false],
+    ["x11", false, true],
   ]) {
     const { calls, run } = fixture(t, platform);
     const output = await run(
@@ -174,3 +176,32 @@ test("display dimensions need one enumeration and no screen capture", async (t) 
     ["listDisplays"],
   );
 });
+
+for (const platform of ["win32", "x11"]) {
+  test(
+    platform + " binds foreground keyboard and pointer to one authorized frame",
+    async (t) => {
+      const { run, calls, session } = fixture(t, platform);
+      const out = await run(
+        "const d=await cua.getDisplay(); inspect(typeof d.readScreen); await d.screenshot(); await d.typeText('中文')",
+      );
+      assert.equal(out.content[0].text, "undefined");
+      assert.equal(calls.at(-1)[0], "displayTypeText");
+      await assert.rejects(run("await d.pressKey('a',['Control'])"), {
+        code: "stale_frame",
+      });
+      await run("await d.screenshot(); await d.pressKey('a',['Control'])");
+      assert.equal(calls.at(-1)[0], "displayPressKey");
+      await run(
+        "await d.screenshot(); await d.click([20,20]); await d.screenshot()",
+      );
+      await session.endActivity();
+      await assert.rejects(run("await d.click([20,20])"), {
+        code: "stale_frame",
+      });
+      await assert.rejects(run("await d.screenshot()", false), {
+        code: "denied",
+      });
+    },
+  );
+}

@@ -55,6 +55,7 @@ class Serve:
         started = (proc / "stat").read_text().rsplit(")", 1)[1].split()[19]
         self.aid = f"{os.readlink(proc / 'exe')}@{fixture.pid}:{started}"
         self.calls = []
+        self.display = False
         self.approvals = []
         with (directory / "serve.log").open("wb") as log:
             self.child = subprocess.Popen(command + ["serve"], stdin=subprocess.PIPE,
@@ -89,7 +90,8 @@ class Serve:
     def run(self, label, code, *, approve=None, errors=(None,)):
         request_id = len(self.calls) + 1
         start = time.monotonic()
-        self.send(dict(id=request_id, method="run", params=dict(code=code, timeoutMs=12000)))
+        self.send(dict(id=request_id, method="run", screenControl=self.display,
+                       continuousActivity=self.display, params=dict(code=code, timeoutMs=12000)))
         response = self.receive(start + 15)
         if response.get("method") == "approval":
             params = response["params"]
@@ -103,7 +105,7 @@ class Serve:
         code = response.get("error", {}).get("code")
         self.calls.append(dict(step=label, outcome=code or "ok",
                                ms=round((time.monotonic() - start) * 1000, 1)))
-        check(code in errors, f"{label} expected {errors}, got {code or 'success'}")
+        check(code in errors, f"{label} expected {errors}, got {response.get('error')}")
         if code is None:
             return response["result"]["content"]
 
@@ -206,6 +208,35 @@ def exercise(engine, directory, title, keep_open):
     time.sleep(0.15)  # Allow GTK to repaint the exposed client area.
     run("closed window", "await cover.tree()", errors=("stale_window",))
     (directory / "target.png").write_bytes(screenshot(engine, "target", final))
+    if os.getenv("UMEKO_TEST_XVFB_DISPLAY") == "1":
+        # A new guest with an explicit host grant, on an isolated Xvfb only.
+        engine.display = True
+        engine.send(dict(id=999,method="reset",params={}))
+        check(engine.receive(time.monotonic()+3).get("id")==999,"reset failed")
+        run("focus fixture", f"const app=await cua.getApp({json.dumps(engine.aid)});"
+            "const active=await app.getWindow(); await active.focus()",approve=True)
+        result = run("monitor", "const d=await cua.getDisplay(); inspect(d.screenshotSize)")
+        size = json.loads(result[0]["text"])
+        def point(name):
+            return [int((origin+offset)*size[axis]/extent) for origin,offset,axis,extent in
+                    zip(final["origin"],final["points"][name],("width","height"),final["display"])]
+        capture = run("screen capture","inspect(await d.screenshot())")
+        check(len(capture)==2 and capture[1]["type"]=="image","Missing display PNG")
+        run("screen click", f'await d.click({point("entry")})')
+        run("duplicate", f'await d.click({point("entry")})',errors=("stale_frame",))
+        run("screen key", 'await d.screenshot(); await d.pressKey("End")')
+        wait("screen key delivery",lambda s:s["last_key"]=="End")
+        run("screen text", 'await d.screenshot(); await d.typeText("测试")')
+        wait("screen Unicode delivery",lambda s:s["text"].endswith("测试"))
+        run("screen scroll", f'await d.screenshot(); await d.scroll({point("pad")},120)')
+        wait("screen scroll delivery",lambda s:s["wheel"]==2)
+        run("screen action",f'await d.screenshot(); await d.click({point("button")})')
+        result = wait("screen click delivery", lambda s: s["clicks"] == 4)
+        check(result.get("button-press-event", 0) and result.get("button-release-event", 0),
+              "Expected a balanced physical click")
+        engine.send(dict(method="endActivity"))
+        run("teardown","inspect(await cua.listDisplays())")
+        print("PASS X11 granted display click, scroll, focus, key, Unicode, single-use frames and teardown")
     if not keep_open:
         stop(fixture)
         run("application exit", "await app.getWindows()", errors=("stale_app",))

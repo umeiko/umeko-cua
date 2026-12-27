@@ -66,6 +66,8 @@ class Target:
         self.button = Gtk.Button(label="Click  ·  0")
         self.button.get_accessible().set_name("Fixture button")
         self.button.connect("clicked", self.on_click)
+        for event in ("enter-notify-event", "button-press-event", "button-release-event"):
+            self.button.connect(event, self.on_pointer, event)
         row.pack_start(self.entry, True, True, 0)
         row.add(self.button)
         column.add(row)
@@ -127,7 +129,8 @@ class Target:
                 w, widget.get_allocated_width() // 2, widget.get_allocated_height() // 2)
             return [x * scale, y * scale]
 
-        s.update(xid=w.get_window().get_xid(), width=w.get_allocated_width() * scale,
+        s.update(xid=w.get_window().get_xid(), origin=w.get_window().get_origin()[-2:],
+                 display=[w.get_screen().get_width(), w.get_screen().get_height()], width=w.get_allocated_width() * scale,
                  height=w.get_allocated_height() * scale, active=w.is_active(),
                  text=self.entry.get_text(), points=dict(entry=point(self.entry),
                  button=point(self.button), pad=point(self.pad)), covered=False)
@@ -145,6 +148,10 @@ class Target:
         with tempfile.NamedTemporaryFile(mode="w", dir=self.path.parent, delete=False) as f:
             json.dump(s, f)
         os.replace(f.name, self.path)
+
+    def on_pointer(self, button, event, name):
+        self.state[name] = self.state.get(name, 0) + 1
+        self.schedule()
 
     def on_click(self, button):
         self.state["clicks"] += 1

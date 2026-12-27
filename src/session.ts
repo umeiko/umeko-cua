@@ -67,7 +67,7 @@ export class Session {
     this.continuousActivity = continuousActivity;
     // The local Desktop transport supplies both flags outside the JS input.
     this.screenControl =
-      this.platform === "darwin" &&
+      ["darwin", "win32", "x11"].includes(this.platform) &&
       continuousActivity === true &&
       screenControl === true;
     if (!this.screenControl) this.screenFrame = undefined;
@@ -94,7 +94,12 @@ export class Session {
         signal,
       });
       signal.throwIfAborted();
-      return { content: content(outputs, this.platform === "darwin") };
+      return {
+        content: content(
+          outputs,
+          this.platform === "darwin" || this.screenControl,
+        ),
+      };
     } catch (error) {
       if (error instanceof CuaTimeoutError) {
         controller.abort(error);
@@ -154,7 +159,7 @@ export class Session {
       const previous = this.screenFrame;
       this.screenFrame = undefined;
       if (method === "displayReadScreen" || method === "displayScreenshot") {
-        this.usedScreenCapture = true;
+        this.usedScreenCapture = this.platform === "darwin";
         const result = await call();
         const info = result as {
           displayId?: unknown;
@@ -263,6 +268,15 @@ export class Session {
         "stale_frame",
         "Pointer action not sent. Prior input may have succeeded. Each click, scroll or keyboard input invalidates the frame. Inspect a fresh win.screenshot() or win.readScreen() before the next pointer action. Do not replay earlier input.",
       );
+    if (
+      method === "focus" &&
+      this.platform !== "darwin" &&
+      this.platform !== "mac-ax"
+    ) {
+      if (!this.screenControl)
+        throw new CuaError("denied", "Desktop consent required for focus.");
+      params.screenControl = true;
+    }
     // This field is not accepted by validate() from guest code.
     if (
       (this.platform === "darwin" || this.platform === "mac-ax") &&
@@ -282,6 +296,7 @@ export class Session {
   async endActivity() {
     if (this.current || !this.continuousActivity) return;
     this.continuousActivity = false;
+    this.screenFrame = undefined;
     try {
       const result = await this.backend?.request(
         "endActivity",

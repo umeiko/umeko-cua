@@ -56,6 +56,12 @@ internal static partial class Program
             throw new Failure("invalid_params", "Point lies outside the captured client.");
         var child = target.Hwnd;
         if (!ClientToScreen(child, ref screen)) throw Stale();
+        if (Granted(p,"continuousActivity"))
+        {
+            Indicator.Show(target.Hwnd,System.Drawing.Rectangle.Empty,new System.Drawing.Point(screen.X,screen.Y));
+            var check = new Point { X = Number(p,"x"), Y = Number(p,"y") };
+            if (!ClientToScreen(child,ref check) || check.X != screen.X || check.Y != screen.Y) throw StaleFrame();
+        }
         // Hit-test only descendants, without consulting the desktop's z-order.
         for (int depth = 0; depth < 32; depth++)
         {
@@ -85,6 +91,7 @@ internal static partial class Program
             Post(target, child, 0x0201, 1, lParam); // WM_LBUTTONDOWN / UP
             Post(target, child, 0x0202, 0, lParam);
         }
+        if (Granted(p,"continuousActivity")) Indicator.Click();
     }
 
     private static IntPtr Focus(Target target)

@@ -1,3 +1,4 @@
+import { sdkPlatform } from "./runtime/index.js";
 import { randomUUID } from "node:crypto";
 import { readLines } from "./native.js";
 import { Session, type Grant } from "./session.js";
@@ -82,7 +83,7 @@ export function serve() {
       if (ending) await ending;
       if (stopped) return;
       if (
-        process.platform === "darwin" &&
+        ["darwin", "mac-ax", "win32", "x11"].includes(sdkPlatform()) &&
         msg.method === "run" &&
         msg.continuousActivity === true
       )
@@ -93,7 +94,7 @@ export function serve() {
           : await session.run(
               msg.params,
               undefined,
-              supportsEndActivity,
+              supportsEndActivity && msg.continuousActivity === true,
               msg.screenControl === true,
             );
       if (Buffer.byteLength(JSON.stringify(result)) > 11 * 1024 * 1024)

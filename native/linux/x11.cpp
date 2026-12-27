@@ -1,9 +1,12 @@
-// Window-local X11 transport for the serial AT-SPI helper. Never synthesize
-// server input or change focus. A successful send is not application feedback.
+// Window-local X11 transport followed by the separately granted display API.
 #include "capture.hpp"
 #include "error.hpp"
 #include <X11/Xatom.h>
 #include <X11/extensions/XRes.h>
+
+#include <dlfcn.h>
+#include <X11/keysym.h>
+#include <unistd.h>
 
 #include <chrono>
 #include <memory>
@@ -253,4 +256,130 @@ extern "C" int cua_x11(int pid, const char* title, Target* frame, const char* ke
     } catch (...) {
         return nativeError;
     }
+}
+
+// Separate from the directed transport above. Only the Desktop display
+// adapter can call these after checking its grant and consuming a frame.
+extern "C" int cua_client(int pid, const char *title, Target *out) noexcept {
+    try {
+        ErrorTrap trap;
+        DisplayPtr display(XOpenDisplay(nullptr), XCloseDisplay);
+        auto *d = display.get();
+        if (!d || !out || pid <= 0 || !title || !*title) return unsupported;
+        auto t = resolve(d, pid, title);
+        Window child;
+        if (!XTranslateCoordinates(d, t.xid, DefaultRootWindow(d), 0, 0, &t.ax, &t.ay, &child))
+            return staleWindow;
+        ErrorTrap::check(d);
+        *out = t;
+        return 0;
+    } catch (StatusCode e) {
+        return int(e);
+    } catch (...) {
+        return nativeError;
+    }
+}
+
+namespace {
+struct XTest {
+    using Event = int (*)(Display *, unsigned int, Bool, unsigned long);
+    using Motion = int (*)(Display *, int, int, int, unsigned long);
+    void *handle = dlopen("libXtst.so.6", RTLD_NOW | RTLD_LOCAL);
+    Event key = handle ? reinterpret_cast<Event>(dlsym(handle, "XTestFakeKeyEvent")) : nullptr;
+    Event button = handle ? reinterpret_cast<Event>(dlsym(handle, "XTestFakeButtonEvent")) : nullptr;
+    Motion move = handle ? reinterpret_cast<Motion>(dlsym(handle, "XTestFakeMotionEvent")) : nullptr;
+    ~XTest() {
+        if (handle) dlclose(handle);
+    }
+};
+} // namespace
+
+// XTest is never loaded for the window transport. Keep the server grab to
+// the final hit/focus check and the balanced input sequence, never animation.
+extern "C" int cua_desktop_event(Window active, Window expectedFocus, Window expectedClient, int x, int y,
+                                 int delta, const char *keyName, int modifiers) noexcept {
+    try {
+        ErrorTrap trap;
+        XTest xt;
+        DisplayPtr display(XOpenDisplay(nullptr), XCloseDisplay);
+        Display *d = display.get();
+        int op, event, error;
+        if (!d || !xt.key || !xt.button || !xt.move || !XQueryExtension(d, "XTEST", &op, &event, &error))
+            return unsupported;
+        auto root = DefaultRootWindow(d);
+        std::vector<KeyCode> codes;
+        if (keyName) {
+            if (!active || !expectedFocus || (modifiers & ~(ShiftMask | ControlMask | Mod1Mask)))
+                return noFocus;
+            if (modifiers & ShiftMask) codes.push_back(XKeysymToKeycode(d, XK_Shift_L));
+            if (modifiers & ControlMask) codes.push_back(XKeysymToKeycode(d, XK_Control_L));
+            if (modifiers & Mod1Mask) codes.push_back(XKeysymToKeycode(d, XK_Alt_L));
+            codes.push_back(XKeysymToKeycode(d, XStringToKeysym(keyName)));
+            for (auto code : codes)
+                if (!code) return unsupported;
+        }
+        // Let the toolkit process EnterNotify before the press, then verify
+        // the hit again. Never hold the server grab across the settling delay.
+        for (int pass = keyName ? 1 : 0; pass < 2; ++pass) {
+            if (pass && !keyName) usleep(45000);
+            ServerGuard guard(d);
+            Property front(d, root, "_NET_ACTIVE_WINDOW", XA_WINDOW);
+            if (front.size != 1 || front.format != 32 ||
+                *reinterpret_cast<Window *>(front.data.get()) != active)
+                return noFocus;
+            Window focus, ignored, child;
+            int rx, ry, cx, cy, revert;
+            unsigned mask;
+            XGetInputFocus(d, &focus, &revert);
+            if (focus != expectedFocus ||
+                !XQueryPointer(d, root, &ignored, &child, &rx, &ry, &cx, &cy, &mask) ||
+                (mask &
+                 (ShiftMask | ControlMask | Mod1Mask | Mod4Mask | Button1Mask | Button2Mask | Button3Mask)))
+                return noFocus;
+            if (keyName) {
+                bool sent = true;
+                for (auto code : codes) sent &= !!xt.key(d, code, True, 0);
+                for (auto it = codes.rbegin(); it != codes.rend(); ++it) sent &= !!xt.key(d, *it, False, 0);
+                if (!sent) return dispatchFailed;
+            } else {
+                if (!expectedClient || x < 0 || y < 0 || delta < -12000 || delta > 12000)
+                    return invalidParams;
+                // Descend the visible WM frame. A covered client or one of our own
+                // stop/indicator windows must never be substituted for the target.
+                Window hit = root;
+                for (int i = 0; i < 24 && hit != expectedClient; ++i) {
+                    if (!XTranslateCoordinates(d, root, hit, x, y, &cx, &cy, &child) || child == None)
+                        return obscured;
+                    hit = child;
+                }
+                if (hit != expectedClient || owned(d, hit, getpid())) return staleFrame;
+                if (!pass) {
+                    if (!xt.move(d, DefaultScreen(d), x, y, 0)) return dispatchFailed;
+                    ErrorTrap::check(d);
+                    continue;
+                }
+                if (rx != x || ry != y) return staleFrame;
+                const int button = delta == 0 ? 1 : delta > 0 ? 4 : 5;
+                const int count = delta == 0 ? 1 : (std::abs(delta) + 119) / 120;
+                for (int i = 0; i < count; ++i) {
+                    if (!xt.button(d, button, True, 0) || !xt.button(d, button, False, 0))
+                        return dispatchFailed;
+                }
+            }
+            ErrorTrap::check(d);
+        }
+        return 0;
+    } catch (StatusCode e) {
+        return int(e);
+    } catch (...) {
+        return nativeError;
+    }
+}
+
+extern "C" unsigned long cua_focus() noexcept {
+    DisplayPtr display(XOpenDisplay(nullptr), XCloseDisplay);
+    Window focus = None;
+    int revert;
+    if (display) XGetInputFocus(display.get(), &focus, &revert);
+    return focus;
 }

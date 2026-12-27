@@ -62,6 +62,7 @@ internal static partial class Program
 
     private static Failure Stale() { return new Failure("stale_window", "Refresh the application's windows."); }
 
+    private static readonly uint Self = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
     private static Target Identify(IntPtr hwnd)
     {
         int cloaked;
@@ -70,7 +71,7 @@ internal static partial class Program
             DwmGetWindowAttribute(hwnd, 14, out cloaked, 4) != 0 || cloaked != 0) return null;
         uint pid;
         uint thread = GetWindowThreadProcessId(hwnd, out pid);
-        if (thread == 0) return null;
+        if (thread == 0 || pid == Self) return null;
         var name = new StringBuilder(256);
         if (GetClassName(hwnd, name, name.Capacity) == 0) return null;
         string className = name.ToString();
@@ -211,7 +212,7 @@ internal static partial class Program
                 throw new Failure("image_too_large", "PNG exceeds the inline limit. Resize the window.");
             frame = next;
             return new { data = Convert.ToBase64String(stream.GetBuffer(), 0, (int)stream.Length),
-                mimeType = "image/png", width = next.Width, height = next.Height, frameId = next.Id };
+                active = GetForegroundWindow() == target.Hwnd, mimeType = "image/png", width = next.Width, height = next.Height, frameId = next.Id };
         }
     }
 }

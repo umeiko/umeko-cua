@@ -34,13 +34,39 @@ internal static partial class Program
         return (int)value;
     }
 
+    private static bool Granted(Params p, string name)
+    {
+        object value;
+        return p.TryGetValue(name, out value) && object.Equals(value,true);
+    }
+
     private static object Dispatch(string method, Params p)
     {
+        if (method == "endActivity")
+        {
+            ForgetDisplay();
+            Indicator.End();
+            return new { ended=true, stopped=Indicator.Stopped };
+        }
+        Indicator.Check();
+        if (method == "listDisplays" || method.StartsWith("display", StringComparison.Ordinal))
+            return DisplayCommand(method,p);
         if (method == "listApps") return Enumerate(null);
         if (method == "getWindows") return Enumerate(Read(p, "appId"));
         Target target = Resolve(Read(p, "appId"), Read(p, "windowId"));
+        if (method == "focus")
+        {
+            if (!Granted(p,"screenControl") || !Granted(p,"continuousActivity")) throw new Failure("denied","Desktop consent required.");
+            if (GetForegroundWindow() != target.Hwnd && !SetForegroundWindow(target.Hwnd))
+                throw new Failure("no_focus","Windows did not grant foreground focus.");
+            if (GetForegroundWindow() != target.Hwnd) throw Stale();
+        }
+        if (Granted(p,"continuousActivity") && method != "click" && method != "scroll")
+            Indicator.Show(target.Hwnd,System.Drawing.Rectangle.Empty,null);
+        if (method != "tree" && method != "screenshot") ForgetDisplay();
         switch (method)
         {
+            case "focus": break;
             case "tree": return Tree(target);
             case "screenshot": return Screenshot(target);
             case "invoke": case "setValue": case "toggle": case "select":

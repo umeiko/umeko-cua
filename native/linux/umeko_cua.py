@@ -1,9 +1,10 @@
-"""Window-scoped AT-SPI adapter. Run inside a local graphical D-Bus session."""
+"""Window-scoped AT-SPI and separately granted X11 display adapter. Run inside a local graphical D-Bus session."""
 import base64
 import ctypes
 import functools
 import json
 import os
+import select
 import sys
 import time
 from uuid import uuid4
@@ -257,7 +258,8 @@ X11_ERRORS = {
 @functools.lru_cache(maxsize=1)
 def x11_library():
     try:
-        lib = ctypes.CDLL(os.path.join(os.path.dirname(os.path.realpath(__file__)), "umeko-cua-x11.so"))
+        helper = getattr(__loader__, "archive", __file__)
+        lib = ctypes.CDLL(os.path.join(os.path.dirname(os.path.realpath(helper)), "umeko-cua-x11.so"))
         lib.cua_x11.argtypes = [
             ctypes.c_int, ctypes.c_char_p, ctypes.POINTER(XWindow), ctypes.c_char_p,
             ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
@@ -296,8 +298,7 @@ def key_message(params):
 def x11_request(method, window, params, frames, apps):
     wid = params["windowId"]
     last = frames.pop(wid, None)
-    session = os.environ.get("XDG_SESSION_TYPE", "").lower()
-    if (session == "wayland" or os.environ.get("WAYLAND_DISPLAY") or not os.environ.get("DISPLAY")):
+    if not x11_session():
         raise Failure("unsupported", "Window capture and directed events require a native X11 session")
     lib = x11_library()
     frame = XWindow()
@@ -372,11 +373,23 @@ def x11_request(method, window, params, frames, apps):
             lib.free_png(data)
 
 
+def x11_session():
+    return bool(os.getenv("DISPLAY") and not os.getenv("WAYLAND_DISPLAY")
+                and os.getenv("XDG_SESSION_TYPE", "").lower() != "wayland")
+
+
+def new_indicator():
+    # Imported only for interactive X11 desktop sessions.
+    from screen import Indicator
+    return Indicator()
+
+
 class Desktop:
     def __init__(self):
         self.windows = {}
         self.frames = {}
         self.snapshots = {}
+        self.indicator = None
 
     @staticmethod
     def apps():
@@ -390,6 +403,8 @@ class Desktop:
             raise Failure("unavailable", "AT-SPI desktop not available in this session")
         for app in children(desktop):
             try:
+                if app.get_process_id() == os.getpid():
+                    continue
                 aid = identity(app)
             except (BusError, OSError, Failure, IndexError):
                 continue
@@ -415,6 +430,22 @@ class Desktop:
         return {"snapshotId": token, "elements": elements, "truncated": truncated}
 
     def handle(self, method, params):
+        if method == "endActivity":
+            if self.indicator:
+                self.indicator.end()
+            return {"ended": True, "stopped": bool(self.indicator and self.indicator.stopped)}
+        if self.indicator:
+            self.indicator.pump()
+            self.indicator.check()
+        continuous = params.get("continuousActivity") is True and x11_session()
+        if method == "listDisplays" or method.startswith("display"):
+            if not continuous or params.get("screenControl") is not True:
+                raise Failure("denied", "Display control requires X11 and desktop consent")
+            if not self.indicator:
+                self.indicator = new_indicator()
+            return self.indicator.request(method, params, self)
+        if method == "focus" and (not continuous or params.get("screenControl") is not True):
+            raise Failure("denied", "Focus requires desktop consent")
         if method == "listApps":
             names = {}
             for aid, app in self.apps():
@@ -423,7 +454,7 @@ class Desktop:
                 except BusError:
                     continue  # The application exited during discovery.
             return [{"id": aid, "name": name} for aid, name in names.items()]
-        if method not in ("getWindows", "tree", "invoke", "setValue", "typeText",
+        if method not in ("getWindows", "focus", "tree", "invoke", "setValue", "typeText",
                           "screenshot", "click", "scroll", "pressKey"):
             raise Failure("unsupported", "Unknown desktop operation")
         aid = params["appId"]
@@ -461,12 +492,36 @@ class Desktop:
         owner, window = self.windows.get(wid, (None, None))
         if owner != aid or window not in candidates or not is_window(window.get_role()):
             raise Failure("stale_window", "Select a window of this application again")
+        if continuous and not self.indicator:
+            try:
+                self.indicator = new_indicator()
+            except Failure:
+                # Preserve the original AT-SPI and window-only transport on
+                # minimal installations. Never silently grant desktop input.
+                if method == "focus":
+                    raise
+                continuous = False
+        if continuous:
+            if method not in ("tree", "screenshot"):
+                self.indicator.frame = None
+            self.indicator.observe_window(window, method, params)
+            self.indicator.check()
+            if method == "focus":
+                self.frames.pop(wid, None)
+                self.snapshots.pop(wid, None)
+                return {"dispatched": True}
         if method == "tree":
             return self.observe(wid, window)
         if method in ("screenshot", "click", "scroll", "pressKey"):
             if method != "screenshot":
                 self.snapshots.pop(wid, None)
-            return x11_request(method, window, params, self.frames, apps)
+            result = x11_request(method, window, params, self.frames, apps)
+            if continuous:
+                if method == "screenshot":
+                    result["active"] = self.indicator.target is not None
+                elif method in ("click", "scroll"):
+                    self.indicator.pulse = time.monotonic() + .27
+            return result
         self.frames.pop(wid, None)
         if method == "typeText":
             self.snapshots.pop(wid, None)
@@ -506,7 +561,15 @@ def main():
     except (BusError, RuntimeError):
         desktop = None
     stream = getattr(sys.stdin, "buffer", sys.stdin)
-    while line := stream.readline(MAX_REQUEST + 1):
+    while True:
+        # Serve Stop, focus changes and idle teardown between model cells.
+        if desktop and desktop.indicator and desktop.indicator.deadline:
+            desktop.indicator.pump()
+            if not select.select([stream], [], [], .04)[0]:
+                continue
+        line = stream.readline(MAX_REQUEST + 1)
+        if not line:
+            break
         rid = None
         try:
             if len(line) > MAX_REQUEST:

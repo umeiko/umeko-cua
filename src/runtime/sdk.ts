@@ -115,7 +115,7 @@ export const installSdk = String.raw`
       } : {}),
       invoke: id => action("invoke", state.snapshot, id),
       setValue: (id, value) => action("setValue", state.snapshot, id, value),
-      ...(mac ? { focus: () => send("focus") } : {}),
+      ...(mac || (displays && pixels) ? { focus: () => send("focus") } : {}),
       ...(pixels ? pixelTools(send,state,"win") : {}),
       typeText: text => send("typeText", { text }),
       ...(platform !== "linux" ? {
@@ -130,7 +130,7 @@ export const installSdk = String.raw`
     ...item, screenshotSize: { width: item.width, height: item.height }
   }));
   const routes = { screenshot:"displayScreenshot", readScreen:"displayReadScreen",
-    click:"displayClick", scroll:"displayScroll" };
+    click:"displayClick", scroll:"displayScroll", typeText:"displayTypeText", pressKey:"displayPressKey" };
   let lastDisplay;
   async function getDisplay(id) {
     const items = await listDisplays();
@@ -138,7 +138,17 @@ export const installSdk = String.raw`
     const displayId = item.id;
     if (lastDisplay?.id !== displayId) lastDisplay = {id:displayId};
     const send = (method, params) => call(routes[method],{...params,displayId});
-    return { ...item, ...pixelTools(send,lastDisplay,"screen") };
+    const state = lastDisplay;
+    function keyInput(method, args) {
+      if (!state.frame) throw new Error("Inspect screen.screenshot() before keyboard input");
+      return send(method, {...args,frameId: state.frame});
+    }
+    return { ...item, ...pixelTools(send,state,"screen"),
+      ...(!mac ? {
+        typeText: text => keyInput("typeText",{text}),
+        pressKey: (key,modifiers) => keyInput("pressKey",{key,modifiers})
+      } : {})
+    };
   }
 
   const wait = ms => call("wait", { ms });
@@ -175,7 +185,7 @@ export const installSdk = String.raw`
   }
 
   const getWindow = async name => (await getApp(name)).getWindow();
-  defineProperty(root, "cua", { value: Object.freeze({ listApps, getApp, getWindow, wait, ...(vision && displays ? {listDisplays, getDisplay} : {}) }) });
+  defineProperty(root, "cua", { value: Object.freeze({ listApps, getApp, getWindow, wait, ...(pixels && displays ? {listDisplays, getDisplay} : {}) }) });
   defineProperty(root, "inspect", { value: inspect });
   // Alias for models that emit PNGs via image(shot) or image(dataUrl).
   // Accept in-memory PNGs only, never paths or network URLs.

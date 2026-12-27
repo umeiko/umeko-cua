@@ -62,6 +62,17 @@ export const operations = {
   displayReadScreen: z.strictObject(display),
   displayScreenshot: z.strictObject(display),
   displayClick: z.strictObject(screenPoint),
+  displayTypeText: z.strictObject({
+    ...display,
+    frameId: id,
+    text: text.min(1).max(4096),
+  }),
+  displayPressKey: z.strictObject({
+    ...display,
+    frameId: id,
+    key: z.string().min(1).max(64),
+    modifiers: z.array(z.string().max(16)).max(4).optional(),
+  }),
   displayScroll: z.strictObject({
     ...screenPoint,
     delta: z

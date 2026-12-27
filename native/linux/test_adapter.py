@@ -319,6 +319,14 @@ class AdapterTest(unittest.TestCase):
         library.return_value.cua_x11.assert_not_called()
         self.assertEqual(adapter.key_message(dict(key="A", modifiers=["ctrl", "Shift"])), (b"a", 5))
 
+    def test_display_requires_both_flags_and_native_x11(self):
+        with patch.dict("os.environ", {"DISPLAY": ":1", "XDG_SESSION_TYPE": "x11", "WAYLAND_DISPLAY": ""}):
+            self.fails("denied", "listDisplays", {"screenControl": True})
+            self.fails("denied", "listDisplays", {"continuousActivity": True})
+            with patch.dict("os.environ", {"WAYLAND_DISPLAY": "wayland-1"}):
+                self.fails("denied", "listDisplays", {"screenControl": True, "continuousActivity": True})
+            self.assertIsNone(self.desktop.indicator)
+
     def test_no_global_input_fallback(self):
         with patch.dict("os.environ", {"XDG_SESSION_TYPE": "wayland"}):
             for method in ("screenshot", "click", "scroll", "pressKey"):
