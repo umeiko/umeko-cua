@@ -191,6 +191,7 @@ test("a dispatch consumes both observations, even on uncertain delivery", async 
   const session = new Session(
     async () => true,
     () => backend,
+    "darwin",
   );
   t.after(() => session.reset());
   const run = (code) => session.run({ code });
@@ -267,6 +268,7 @@ for (const method of ["toggle", "select"]) {
       const session = new Session(
         async () => true,
         () => backend,
+        "win32",
       );
       t.after(() => session.reset());
       await session.run({ code: select });
@@ -302,6 +304,7 @@ test("only the host can grant session clicks, tied to the current observation", 
   const session = new Session(
     async () => (++asks === 1 ? "session" : true),
     () => backend,
+    "darwin",
   );
   t.after(() => session.reset());
   const run = (code) => session.run({ code });
@@ -344,4 +347,281 @@ test("only the host can grant session clicks, tied to the current observation", 
   await run('await cua.getWindow("Fixture")');
   await assert.rejects(run("await win.tree()"), { code: "stale_window" });
   assert.equal(asks, 2);
+});
+
+test("only a host can extend and end an activity without resetting guest or grants", async (t) => {
+  const { create } = fixture();
+  const backend = create();
+  const original = backend.request;
+  const events = [];
+  backend.request = async (method, params) => {
+    events.push([method, params.continuousActivity]);
+    if (method === "endActivity") return { ended: true };
+    return original(method, params);
+  };
+  let asks = 0;
+  const session = new Session(
+    async () => (++asks, true),
+    () => backend,
+  );
+  t.after(() => session.reset());
+  assert.throws(() => validate("endActivity", {}), { code: "unsupported" });
+  assert.throws(
+    () =>
+      validate("tree", {
+        appId: "/test/fixture",
+        windowId: "w",
+        continuousActivity: true,
+      }),
+    { code: "invalid_params" },
+  );
+  await assert.rejects(
+    session.run({ code: select, continuousActivity: true }),
+    {
+      code: "invalid_params",
+    },
+  );
+  await session.run({ code: select }, undefined, true);
+  await session.run({ code: "await win.tree()" }, undefined, true);
+  await session.endActivity();
+  await session.endActivity();
+  await session.run({ code: "await win.tree(); await app.getWindows()" });
+  await session.endActivity();
+  assert.equal(asks, 1);
+  assert.deepEqual(events, [
+    ["listApps", true],
+    ["getWindows", true],
+    ["tree", true],
+    ["endActivity", undefined],
+    ["tree", undefined],
+    ["getWindows", undefined],
+  ]);
+});
+
+test("wait stays in the host, observes cancellation, and never starts a native operation", async (t) => {
+  const { create, calls } = fixture();
+  const session = new Session(async () => true, create);
+  t.after(() => session.reset());
+  const run = (code) => session.run({ code });
+  for (const ms of [-1, 10001, 1.5]) {
+    await assert.rejects(run("await cua.wait(" + ms + ")"), {
+      code: "invalid_params",
+    });
+  }
+  await run("await cua.wait(15)");
+  const waiting = run("await cua.wait(9000); await cua.listApps()");
+  setTimeout(() => session.cancel(), 25);
+  await assert.rejects(waiting, { code: "cancelled" });
+  assert.deepEqual(calls, []);
+});
+
+test("only a session grant enables directed keyboard and scroll without one-shot consent", async (t) => {
+  for (const grant of ["session", true]) {
+    const { create } = fixture();
+    const backend = create();
+    const original = backend.request;
+    const seen = [];
+    backend.request = async (method, params) => {
+      if (method === "screenshot") return { frameId: "frame" };
+      if (!["scroll", "typeText", "pressKey"].includes(method))
+        return original(method, params);
+      assert.equal(
+        params.sessionControl,
+        grant === "session" ? true : undefined,
+      );
+      assert.throws(
+        () => validate(method, { ...params, sessionControl: true }),
+        { code: "invalid_params" },
+      );
+      seen.push(method);
+      return { dispatched: true };
+    };
+    const session = new Session(
+      async () => grant,
+      () => backend,
+      "darwin",
+    );
+    t.after(() => session.reset());
+    const run = (code) => session.run({ code });
+    await run(select);
+    await run("await win.screenshot(); await win.scroll([22,33],-360)");
+    await assert.rejects(run("await win.scroll([22,33],-360)"), {
+      code: "stale_frame",
+    });
+    await run('await win.typeText("help"); await win.pressKey("Enter")');
+    assert.deepEqual(seen, ["scroll", "typeText", "pressKey"]);
+  }
+});
+
+test("macOS retains verified observation tokens across window reselection, never across failures", async (t) => {
+  const { create } = fixture();
+  const backend = create();
+  const original = backend.request;
+  let fail = false;
+  const dispatched = [];
+  backend.request = async (method, params) => {
+    if (method === "getWindows" && fail) throw new Error("enumeration failed");
+    if (method === "readScreen")
+      return { frameId: "live", labels: [{ text: "View", point: [51, 588] }] };
+    if (method === "screenshot")
+      return {
+        frameId: "capture",
+        width: 1024,
+        height: 996,
+        active: true,
+        mimeType: "image/png",
+        data: "iVBORw0KGgo=",
+      };
+    if (method === "click" || method === "focus") {
+      dispatched.push({ method, ...params });
+      return { dispatched: true, active: true };
+    }
+    return original(method, params);
+  };
+  const session = new Session(
+    async () => "session",
+    () => backend,
+    "darwin",
+  );
+  t.after(() => session.reset());
+  const run = (code) => session.run({ code });
+  await run(select);
+  await run("await win.readScreen()");
+  await run(
+    'let again=await cua.getWindow("Fixture"); await again.clickText("View")',
+  );
+  assert.deepEqual(dispatched[0], {
+    method: "click",
+    appId: "/test/fixture",
+    windowId: "w",
+    x: 51,
+    y: 588,
+    frameId: "live",
+    sessionControl: true,
+  });
+  await assert.rejects(run("await win.click([51,588])"), {
+    code: "stale_frame",
+  });
+  await run(
+    'await win.tree(); await app.getWindows(); await again.invoke("apply")',
+  );
+  const shot = await run("inspect(await win.screenshot())");
+  assert.deepEqual(JSON.parse(shot.content[0].text), {
+    width: 1024,
+    height: 996,
+    active: true,
+  });
+  assert.equal(shot.content[1].type, "image");
+  await run("await again.focus()");
+  assert.equal(dispatched[1].sessionControl, true);
+  assert.throws(
+    () =>
+      validate("focus", {
+        appId: "/test/fixture",
+        windowId: "w",
+        sessionControl: true,
+      }),
+    { code: "invalid_params" },
+  );
+  await assert.rejects(run("await win.click([51,588])"), {
+    code: "stale_frame",
+  });
+  await run("await win.readScreen()");
+  fail = true;
+  await assert.rejects(run("await app.getWindows()"), /enumeration failed/);
+  await assert.rejects(run('await win.clickText("View")'), {
+    code: "stale_window",
+  });
+  fail = false;
+  await run("await app.getWindows()");
+  await assert.rejects(run("await again.click([51,588])"), {
+    code: "stale_frame",
+  });
+  assert.equal(dispatched.length, 2);
+});
+
+test("macOS app consent does not imply a session grant for focus", async (t) => {
+  const { create } = fixture();
+  const backend = create();
+  const request = backend.request;
+  backend.request = async (method, params) => {
+    if (method !== "focus") return request(method, params);
+    assert.equal(params.sessionControl, undefined);
+    return { dispatched: true };
+  };
+  const session = new Session(
+    async () => true,
+    () => backend,
+    "mac-ax",
+  );
+  t.after(() => session.reset());
+  await session.run({ code: select + ";await win.focus()" });
+});
+
+test("finishing a Mac capture turn releases the native client but retains JS and consent", async (t) => {
+  const { create } = fixture();
+  let starts = 0,
+    closed = 0,
+    asks = 0;
+  const session = new Session(
+    async () => {
+      asks++;
+      return "session";
+    },
+    () => {
+      const backend = create();
+      starts++;
+      const original = backend.request;
+      backend.request = async (method, params) => {
+        if (method === "screenshot" || method === "readScreen")
+          return { frameId: "f" };
+        if (method === "endActivity") return { ended: true };
+        return original(method, params);
+      };
+      backend.close = () => closed++;
+      return backend;
+    },
+    "darwin",
+  );
+  t.after(() => session.reset());
+  const run = (code) => session.run({ code }, undefined, true);
+  await run(select + "; await win.screenshot()");
+  await run("await win.readScreen()");
+  assert.equal(closed, 0);
+  await session.endActivity();
+  assert.equal(closed, 1);
+  await assert.rejects(run("await win.tree()"), { code: "stale_window" });
+  await run("await (await app.getWindow()).readScreen()");
+  assert.equal(asks, 1);
+  assert.equal(starts, 2);
+  await session.endActivity();
+  assert.equal(closed, 2);
+});
+
+test("a late Stop remains effective when a Mac capture helper exits", async (t) => {
+  const { create } = fixture();
+  const session = new Session(
+    async () => "session",
+    () => {
+      const backend = create();
+      const request = backend.request;
+      backend.request = async (method, params) => {
+        if (method === "screenshot") return { frameId: "f" };
+        if (method === "endActivity") return { ended: true, stopped: true };
+        return request(method, params);
+      };
+      return backend;
+    },
+    "darwin",
+  );
+  t.after(() => session.reset());
+  await session.run(
+    { code: select + "; await win.screenshot()" },
+    undefined,
+    true,
+  );
+  await session.endActivity();
+  await assert.rejects(session.run({ code: select }), { code: "denied" });
+  session.reset();
+  await session.run({ code: select });
 });

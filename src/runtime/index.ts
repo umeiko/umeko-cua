@@ -1,3 +1,4 @@
+import { release } from "node:os";
 import { setImmediate as yieldToHost } from "node:timers/promises";
 import {
   newQuickJSWASMModule,
@@ -129,13 +130,35 @@ function take<T>(
   return result.value;
 }
 
+// Expose only methods the current backend can implement. Native checks
+// (including focus, permissions and per-window capabilities) still apply.
+export function sdkPlatform(
+  platform = process.platform,
+  env = process.env,
+  os = release(),
+) {
+  if (platform === "darwin" && Number.parseInt(os, 10) < 23) return "mac-ax";
+  if (
+    platform === "linux" &&
+    env.DISPLAY &&
+    !env.WAYLAND_DISPLAY &&
+    env.XDG_SESSION_TYPE?.toLowerCase() !== "wayland"
+  )
+    return "x11";
+  return platform;
+}
+
 export class CuaRuntime {
   private vm?: QuickJSContext;
   private publish?: QuickJSHandle;
   private active?: Run;
   private disposed = false;
 
-  constructor(private readonly dispatch: Dispatch) {}
+  constructor(
+    private readonly dispatch: Dispatch,
+    private readonly platform = sdkPlatform(),
+    private readonly displays = false,
+  ) {}
 
   private async initialize(run: Run) {
     if (this.vm) return this.vm;
@@ -171,7 +194,18 @@ export class CuaRuntime {
       const install = scope.manage(
         take(vm, vm.evalCode(installSdk, "sdk.js", { type: "global" })),
       );
-      return take(vm, vm.callFunction(install, vm.undefined, request, emit));
+      const platform = scope.manage(vm.newString(this.platform));
+      return take(
+        vm,
+        vm.callFunction(
+          install,
+          vm.undefined,
+          request,
+          emit,
+          platform,
+          this.displays ? vm.true : vm.false,
+        ),
+      );
     });
     return vm;
   }

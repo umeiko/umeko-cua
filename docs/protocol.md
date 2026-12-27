@@ -17,6 +17,10 @@
 3. 通过后的应用授权限当前引擎进程，覆盖该应用的所有窗口。Windows 以可执行路径识别应用，macOS 和 Linux 还包含进程身份。对窗口的每个调用都校验应用和上次返回的窗口集合。重置、取消、脚本超时或会话退出后不复用旧授权。
 4. 返回的 content 为 text 或 image 数组。图片使用 `{"type":"image","data":"base64","mimeType":"image/png"}`。serve 模式将结果限制在 11 MiB。宿主发往原生助手的每行请求含换行最多 1 MiB，响应行最多 16 MiB。错误结构为 `{"id":1,"error":{"code":"denied","message":"..."}}`。不重放可能已经生效的操作。
 5. MCP 模式使用 `node dist/cli.js mcp`，需支持表单式 elicitation，未提供免确认选项。每个 stdio 连接只绑定一个会话。
+6. macOS 桌面宿主可在每次 `run` 消息的顶层传入 `"continuousActivity":true`。收到顶层含 `"supportsEndActivity":true` 的响应后，宿主在整轮结束时发送一次无 id 的 `{"method":"endActivity"}` 通知。通知无响应，收起浮层并保留脚本变量及授权。本轮用过截图或读屏时，释放原生进程及窗口句柄，下一轮重新选择窗口。该选项不授予任何操作权限，脚本和 MCP 均不能设置。
+7. 仅 macOS 14+ 的本地交互式桌面会话可使用整屏接口。桌面宿主须向用户明确说明可查看任一显示器上的桌面、其他应用和通知，截图及文字可能传给当前模型。用户同意后，宿主在每次 `run` 顶层同时传入 `"continuousActivity":true` 和 `"screenControl":true`。旧的应用授权、脚本参数、MCP 或非交互模式均无法开启整屏能力。
+
+脚本可用 `await cua.wait(ms)` 等待界面刷新。参数为 0 到 10000 的整数毫秒。等待由宿主完成，计入脚本总时限，取消后不会继续执行后续操作。窗口方法按平台能力提供，实际投递前仍需核验权限、焦点和窗口归属。
 
 ## 引擎与平台助手
 
@@ -26,19 +30,29 @@
 |---|---|---|
 | listApps | {} | [{id, name}] |
 | getWindows | appId | [{id, title}] |
+| focus (macOS) | appId, windowId | {dispatched:true, active:true} |
 | tree | appId, windowId | {snapshotId, elements: [{id, name, role, …}], truncated} |
 | invoke | appId, windowId, snapshotId, elementId | {dispatched:true} |
 | toggle (Windows UIA) | appId, windowId, snapshotId, elementId | {dispatched:true} |
 | select (Windows UIA) | appId, windowId, snapshotId, elementId | {dispatched:true} |
 | setValue | 同 invoke，增加字符串 value | {dispatched:true} |
 | readScreen (macOS 14+) | appId, windowId | {frameId, width, height, active, labels: [{text, point: [x, y]}]} |
-| screenshot | appId, windowId | {frameId, width, height, mimeType, data} |
+| screenshot | appId, windowId | {frameId, width, height, mimeType, data, active?} |
 | click | appId, windowId, frameId, x, y | {dispatched:true} |
 | scroll | 同 click，增加有符号整数 delta | {dispatched:true} |
 | typeText | appId, windowId, text | {dispatched:true} |
 | pressKey | appId, windowId, key, modifiers? | {dispatched:true} |
+| listDisplays (macOS 14+) | — | [{id, name, primary, width, height}] |
+| displayReadScreen | displayId | {displayId, frameId, width, height, labels: [{text, point: [x, y]}]} |
+| displayScreenshot | displayId | {displayId, frameId, width, height, mimeType, data} |
+| displayClick | displayId, frameId, x, y | {dispatched:true} |
+| displayScroll | displayId, frameId, x, y, delta | {dispatched:true} |
 
-原生响应直接使用 result 或 error，沿用请求的数字 id。窗口标识、快照标识、元素标识全部视为不可解析字符串。Windows 和 Linux X11 输入坐标基于最近一张该窗口客户区截图的物理像素。macOS 14 及以上版本的单窗口截图包含窗口边框，按屏幕缩放比输出物理像素，可按图中像素执行 click。优先 AXPress。已获桌面会话授权时，针对已核验窗口的定点点击可以将其置前并复查命中位置，其余情况保留单次确认。宿主在发出任一输入操作前使该窗口的树和截图同时失效。重复使用会收到 stale_snapshot 或 stale_frame。重新枚举窗口时也会清除观察记录。若助手未确认 dispatched 为 true，宿主返回 uncertain。操作后重新读取树、截图或窗口标题来核对预期变化。只可重复观察，不要自动重放操作。原生层不得回退为全桌面截图、全局键鼠事件或激活未获授权的窗口。不支持的操作显式返回 `unsupported`。
+用 `inspect(await cua.listDisplays())` 查看显示器。SDK 返回的 `screenshotSize` 是该显示器截图的像素尺寸，查询尺寸无需截屏。用 `let screen = await cua.getDisplay(id)` 选择其一，省略 ID 选择主屏。先 `inspect(await screen.readScreen())` 或 `inspect(await screen.screenshot())`，再按该次返回的像素坐标调用 `await screen.click([x,y])` 或 `await screen.scroll([x,y],-400)`。读屏后也可 `await screen.clickText("唯一标签")`。所有显示器共用最新一次整屏观察，有效期 60 秒。每次操作后重新观察。
+
+整屏输入只支持可核验的可见应用窗口。引擎核对窗口层级、进程、前台状态、目标区域像素和系统辅助功能命中结果。可访问的后台按钮支持 AXPress。滚动与自绘控件点击要求目标窗口在前台，需要时执行 `await win.focus()` 并重新观察。系统界面、受保护输入、被遮挡或无法核验的目标都不可操作。
+
+原生响应直接使用 result 或 error，沿用请求的数字 id。窗口标识、快照标识、元素标识全部视为不可解析字符串。Windows 和 Linux X11 输入坐标基于最近一张该窗口客户区截图的物理像素。macOS 14 及以上版本的单窗口截图包含窗口边框，启用连续操作时按比例缩至最长边不超过 1024 像素。readScreen 返回同一尺寸下的坐标，click 和 scroll 均使用该尺寸。辅助功能窗口和进程未变时，重新枚举保留窗口 ID。滚动增量为非零整数，负值向下。点击优先 AXPress。已获桌面会话授权时，针对已核验窗口的点击或滚动可以将其置前并复查命中位置，键盘输入只发送到已经获得焦点的窗口。未获桌面会话授权时，进程输入保留单次确认。宿主在发出任一输入操作前使该窗口的树和截图同时失效。重复使用会收到 stale_snapshot 或 stale_frame。重新枚举窗口时也会清除观察记录。若助手未确认 dispatched 为 true，宿主返回 uncertain。操作后重新读取树、截图或窗口标题来核对预期变化。只可重复观察，不要自动重放操作。原生层不得回退为全桌面截图、全局键鼠事件或激活未获授权的窗口。不支持的操作显式返回 `unsupported`。
 
 ```json
 {"id":1,"method":"listApps","params":{}}

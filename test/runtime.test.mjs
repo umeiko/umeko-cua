@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CuaRuntime, CuaTimeoutError } from "../dist/runtime/index.js";
+import {
+  CuaRuntime,
+  CuaTimeoutError,
+  sdkPlatform,
+} from "../dist/runtime/index.js";
 
 const apps = [
   { id: "editor", name: "Editor" },
@@ -18,7 +22,7 @@ const target = { appId: "editor", windowId: "w1" };
 const open =
   'const app = await cua.getApp("Editor"); const win = await app.getWindow()';
 
-function setup(t, replies = {}) {
+function setup(t, replies = {}, platform = "win32") {
   const calls = [];
   let snapshot = 0;
   const runtime = new CuaRuntime(async (method, params) => {
@@ -37,7 +41,7 @@ function setup(t, replies = {}) {
         ],
       };
     return { dispatched: true };
-  });
+  }, platform);
   t.after(() => runtime.dispose());
   return { run: runtime.run.bind(runtime), calls, runtime };
 }
@@ -289,5 +293,85 @@ test("Windows control actions use the exact snapshot and never synthesize a clic
       ["toggle", { ...target, snapshotId: "s3", elementId: "a" }],
       ["select", { ...target, snapshotId: "s4", elementId: "b" }],
     ],
+  );
+});
+
+test("window and element methods reflect backend support", async (t) => {
+  for (const [platform, supported, absent] of [
+    [
+      sdkPlatform("darwin", {}, "25.1"),
+      ["scroll", "pressKey", "typeText", "readScreen"],
+      ["toggle", "select"],
+    ],
+    [
+      sdkPlatform("darwin", {}, "22.0"),
+      ["typeText", "pressKey"],
+      ["scroll", "click", "screenshot", "readScreen"],
+    ],
+    [
+      sdkPlatform("linux", { DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0" }),
+      ["typeText"],
+      ["click", "scroll", "pressKey", "readScreen"],
+    ],
+    [
+      sdkPlatform("linux", { DISPLAY: ":1" }),
+      ["click", "scroll", "pressKey"],
+      ["toggle", "select", "readScreen"],
+    ],
+    [
+      sdkPlatform("win32"),
+      ["toggle", "select", "pressKey"],
+      ["readScreen", "clickText"],
+    ],
+  ]) {
+    const { run } = setup(t, {}, platform);
+    const [methods, controls] = await run(
+      open +
+        '; inspect(Object.keys(win),Object.keys(await win.find({name:"Save"})))',
+    );
+    for (const name of supported)
+      assert.ok(methods.includes(name), platform + " " + name);
+    for (const name of absent)
+      assert.ok(!methods.includes(name), platform + " " + name);
+    assert.equal(controls.includes("toggle"), platform === "win32");
+    assert.equal(controls.includes("select"), platform === "win32");
+  }
+});
+
+test("console.log in an app discovery loop returns bounded inspect output", async (t) => {
+  const { run } = setup(t, {}, "darwin");
+  assert.deepEqual(
+    await run(`
+    for (const name of ["Editor","Other"]) {
+      const app = await cua.getApp(name);
+      console.log(name, JSON.stringify(await app.getWindows()));
+    }
+  `),
+    ["Editor", JSON.stringify(windows), "Other", JSON.stringify(windows)],
+  );
+  await assert.rejects(run("console.log(...Array(513))"), /512/);
+  assert.deepEqual(await run('console.error("diagnostic", {ok:true})'), [
+    "diagnostic",
+    { ok: true },
+  ]);
+});
+
+test("image accepts an inspected screenshot and a PNG data URL without fetching sources", async (t) => {
+  const { run, calls } = setup(t, {}, "darwin");
+  await run(open);
+  const result = await run(
+    'const shot=await win.screenshot();image(shot);image("data:"+shot.mimeType+";base64,"+shot.data)',
+  );
+  assert.deepEqual(result, [
+    image,
+    { mimeType: image.mimeType, data: image.data },
+  ]);
+  await assert.rejects(
+    run('image("https://invalid.test/example.png")'),
+    /PNG data URL/,
+  );
+  assert.deepEqual(
+    calls.map(([name]) => name),
+    ["listApps", "getWindows", "screenshot"],
   );
 });

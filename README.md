@@ -16,12 +16,14 @@ node dist/cli.js --help
 | 系统 | 依赖 | 当前范围 |
 |---|---|---|
 | [Windows x64](native/windows/README.md) | .NET Framework 4.8 SDK (x64 TlbImp)、交互桌面 | UIA 控件树、设值、调用、窗口截图、定向键鼠消息 |
-| [macOS](native/macos/README.md) | Xcode Command Line Tools、辅助功能授权 | Swift AX 控件树、设值和调用。macOS 14+ 支持单窗口截图与视觉点击，支持窗口文字定位与会话授权。权限和验收范围见平台说明 |
+| [macOS](native/macos/README.md) | Xcode Command Line Tools、辅助功能授权 | Swift AX 控件树、设值、焦点输入和组合键。macOS 14+ 支持单窗口截图、文字定位、视觉点击和定点滚动。权限和验收范围见平台说明 |
 | [Linux](native/linux/README.md) | 系统 Python 3、PyGObject、AT-SPI 2、会话 D-Bus，构建另需 C++17 和 X11 开发库 | AT-SPI 控件及文本操作，X11 单窗口截图与定向输入。Qt 滚轮及 Wayland 截图和定向键鼠受限 |
 
 ### 连接 Umeko Desktop
 
-在 Umeko Desktop 设置的「桌面控制」中安装或更新随应用提供的组件，然后新建本机对话。首次使用需确认会话控制范围。新版桌面宿主已取得会话授权时，同一会话内无需逐次确认点击。开发时也可以在启动 Desktop 前，将 `UMEKO_CUA_ENTRY` 指向自己审查或构建的 `dist/cli.js` 绝对路径。
+在 Umeko Desktop 的「设置 → 电脑操作」中安装或更新组件，然后新建本机对话。默认在会话首次使用时确认控制范围，本机 ACP 客户端可通过 `session/request_permission` 确认。开启「默认同意电脑控制」后，本机对话和本机 ACP 会话无需再次确认，操作系统权限仍须单独授予。
+
+开发时也可以在启动 Desktop 前，将 `UMEKO_CUA_ENTRY` 指向自己审查或构建的 `dist/cli.js` 绝对路径。
 
 ### 连接 MCP
 

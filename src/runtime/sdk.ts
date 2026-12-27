@@ -1,11 +1,17 @@
 // Evaluated entirely in QuickJS. The only host functions remain private to this closure.
 // The host must still treat all method names, identifiers and parameters as untrusted.
 export const installSdk = String.raw`
-(request, emit) => {
+(request, emit, platform, displays) => {
   "use strict";
   const { stringify, parse } = JSON;
   const { defineProperty } = Object;
   const root = globalThis;
+  const uia = platform === "win32";
+  const vision = platform === "darwin";
+  const mac = vision || platform === "mac-ax";
+  // Share the last tokens (never image bytes) across repeated getApp calls.
+  const observed = new Map();
+  const pixels = vision || uia || platform === "x11";
 
   function inspect(...values) {
     const json = stringify(values);
@@ -25,14 +31,51 @@ export const installSdk = String.raw`
     return items[0];
   }
 
-  function windowHandle(appId, info) {
+  function pixelTools(send,state,name) {
+    async function observe(method) {
+      state.frame = state.labels = undefined;
+      const result = await send(method);
+      state.frame = result.frameId;
+      if (method === "readScreen") state.labels = result.labels;
+      return result;
+    }
+
+    const screenshot = () => observe("screenshot");
+    const readScreen = () => observe("readScreen");
+
+    function clickText(text) {
+      if (!state.labels) throw new Error("Read " + name + ".readScreen() first, then use an exact visible label");
+      const clean = s => s.replace(/\s+/g, "");
+      if (typeof text !== "string" || !clean(text)) throw new TypeError("Expected a non-empty label");
+      const label = unique(state.labels.filter(item => clean(item.text) === clean(text)), "screen label");
+      return pointer("click", label.point);
+    }
+
+    function pointer(method, point, delta) {
+      if (!state.frame) throw new Error("Take " + name + ".screenshot() or " + name + ".readScreen() before using coordinates");
+      if (!Array.isArray(point) && point && typeof point === "object") point = [point.x, point.y];
+      if (!Array.isArray(point) || point.length !== 2 || !point.every(Number.isInteger))
+        throw new TypeError("Expected [x, y] in integer " + (name === "win" ? "window" : "display") + " image pixels, not fractions or desktop coordinates");
+      const frameId = state.frame;
+      state.labels = undefined;
+      return send(method, { x: point[0], y: point[1], frameId, delta });
+    }
+
+    return {
+      ...(vision ? { readScreen, clickText } : {}),
+      screenshot, getScreenshot: screenshot,
+      click: point => pointer("click", point),
+      scroll: (point, delta) => pointer("scroll", point, delta)
+    };
+  }
+
+  function windowHandle(appId, info, state) {
     const windowId = info.id;
     const send = (method, params) => call(method, { ...params, appId, windowId });
-    let currentSnapshot, currentFrame, screenLabels;
 
     async function tree() {
       const result = await send("tree");
-      currentSnapshot = result.snapshotId;
+      state.snapshot = result.snapshotId;
       return result;
     }
 
@@ -55,56 +98,50 @@ export const installSdk = String.raw`
         // Always act against the originating snapshot, even after another tree() call.
         const invoke = () => action("invoke", snapshotId, e.id);
         return { ...e, invoke, click: invoke,
-          toggle: () => action("toggle", snapshotId, e.id),
-          select: () => action("select", snapshotId, e.id),
+          ...(uia ? {
+            toggle: () => action("toggle", snapshotId, e.id),
+            select: () => action("select", snapshotId, e.id)
+          } : {}),
           setValue: value => action("setValue", snapshotId, e.id, value) };
       });
-    }
-
-    async function observe(method) {
-      currentFrame = screenLabels = undefined;
-      const result = await send(method);
-      currentFrame = result.frameId;
-      if (method === "readScreen") screenLabels = result.labels;
-      return result;
-    }
-
-    const screenshot = () => observe("screenshot");
-    const readScreen = () => observe("readScreen");
-
-    function clickText(text) {
-      if (!screenLabels) throw new Error("Read win.readScreen() first, then use an exact visible label");
-      const clean = s => s.replace(/\s+/g, "");
-      if (typeof text !== "string" || !clean(text)) throw new TypeError("Expected a non-empty label");
-      const label = unique(screenLabels.filter(item => clean(item.text) === clean(text)), "screen label");
-      return pointer("click", label.point);
-    }
-
-    function pointer(method, point, delta) {
-      if (!currentFrame) throw new Error("Take win.screenshot() or win.readScreen() before using coordinates");
-      if (!Array.isArray(point) && point && typeof point === "object") point = [point.x, point.y];
-      if (!Array.isArray(point) || point.length !== 2 || !point.every(Number.isInteger))
-        throw new TypeError("Expected [x, y] in integer window image pixels, not fractions or desktop coordinates");
-      const frameId = currentFrame;
-      screenLabels = undefined;
-      return send(method, { x: point[0], y: point[1], frameId, delta });
     }
 
     return {
       ...info, tree, getAccessibilityTree: tree, findAll,
       find: async query => unique(await findAll(query), "element"),
-      toggle: id => action("toggle", currentSnapshot, id),
-      select: id => action("select", currentSnapshot, id),
-      invoke: id => action("invoke", currentSnapshot, id),
-      setValue: (id, value) => action("setValue", currentSnapshot, id, value),
-      screenshot, getScreenshot: screenshot, readScreen, clickText,
-      click: point => pointer("click", point),
-      scroll: (point, delta) => pointer("scroll", point, delta),
+      ...(uia ? {
+        toggle: id => action("toggle", state.snapshot, id),
+        select: id => action("select", state.snapshot, id)
+      } : {}),
+      invoke: id => action("invoke", state.snapshot, id),
+      setValue: (id, value) => action("setValue", state.snapshot, id, value),
+      ...(mac ? { focus: () => send("focus") } : {}),
+      ...(pixels ? pixelTools(send,state,"win") : {}),
       typeText: text => send("typeText", { text }),
-      pressKey: (key, modifiers) => send("pressKey", { key, modifiers })
+      ...(platform !== "linux" ? {
+        pressKey: (key, modifiers) => send("pressKey", { key, modifiers })
+      } : {})
     };
   }
 
+  // Display metadata describes the tool's actual wire size. No pixels are
+  // required to answer a dimensions-only question.
+  const listDisplays = async () => (await call("listDisplays",{})).map(item => ({
+    ...item, screenshotSize: { width: item.width, height: item.height }
+  }));
+  const routes = { screenshot:"displayScreenshot", readScreen:"displayReadScreen",
+    click:"displayClick", scroll:"displayScroll" };
+  let lastDisplay;
+  async function getDisplay(id) {
+    const items = await listDisplays();
+    const item = unique(items.filter(d => id === undefined ? d.primary : d.id === id), "display");
+    const displayId = item.id;
+    if (lastDisplay?.id !== displayId) lastDisplay = {id:displayId};
+    const send = (method, params) => call(routes[method],{...params,displayId});
+    return { ...item, ...pixelTools(send,lastDisplay,"screen") };
+  }
+
+  const wait = ms => call("wait", { ms });
   const listApps = () => call("listApps", {});
   async function getApp(idOrName) {
     const apps = await listApps();
@@ -114,7 +151,18 @@ export const installSdk = String.raw`
     let windows = [];
     async function getWindows() {
       const items = await call("getWindows", { appId });
-      windows = items.map(item => windowHandle(appId, item));
+      const previous = observed.get(appId);
+      const next = new Map();
+      windows = items.map(item => {
+        const state = previous?.get(item.id) ?? {};
+        next.set(item.id, state);
+        return windowHandle(appId, item, state);
+      });
+      if (mac) {
+        observed.delete(appId);
+        if (observed.size >= 16) observed.delete(observed.keys().next().value);
+        observed.set(appId, next);
+      }
       return windows.slice();
     }
     async function getWindow(id) {
@@ -127,8 +175,24 @@ export const installSdk = String.raw`
   }
 
   const getWindow = async name => (await getApp(name)).getWindow();
-  defineProperty(root, "cua", { value: Object.freeze({ listApps, getApp, getWindow }) });
+  defineProperty(root, "cua", { value: Object.freeze({ listApps, getApp, getWindow, wait, ...(vision && displays ? {listDisplays, getDisplay} : {}) }) });
   defineProperty(root, "inspect", { value: inspect });
+  // Alias for models that emit PNGs via image(shot) or image(dataUrl).
+  // Accept in-memory PNGs only, never paths or network URLs.
+  defineProperty(root, "image", { configurable: true, value: value => {
+    const prefix = "data:image/png;base64,";
+    const shot = typeof value === "string" && value.startsWith(prefix)
+      ? { mimeType: "image/png", data:value.slice(prefix.length) } : value;
+    if (shot?.mimeType !== "image/png" || typeof shot.data !== "string" ||
+        !shot.data.startsWith("iVBORw0KGgo") || !/^[A-Za-z0-9+/]+={0,2}$/.test(shot.data))
+      throw new TypeError("Use image(await win.screenshot()) or a PNG data URL");
+    inspect(shot);
+  }});
+  // Keep common JS diagnostics in the same bounded tool result. Never write
+  // to the host's stdout, which carries the line-delimited transport.
+  defineProperty(root, "console", { value: Object.freeze({
+    log: inspect, info: inspect, warn: inspect, error: inspect, debug: inspect
+  }) });
   return (name, get, set) => defineProperty(root, name, { get, set, configurable: true });
 }
 `;

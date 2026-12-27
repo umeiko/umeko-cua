@@ -67,7 +67,9 @@ let cursorArt = CursorArt(
       );
       files.push(
         join(dirname(source), "Indicator.swift"),
+        join(dirname(source), "Keyboard.swift"),
         join(dirname(source), "ScreenLabels.swift"),
+        join(dirname(source), "ScreenControl.swift"),
         cursor,
       );
     }

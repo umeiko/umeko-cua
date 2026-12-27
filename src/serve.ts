@@ -42,8 +42,10 @@ export function serve() {
     }
     process.stdin.destroy();
   };
+  let ending: Promise<void> | undefined;
   const receive = async (line: string) => {
     let id: unknown = null;
+    let supportsEndActivity: true | undefined;
     try {
       let msg;
       try {
@@ -61,23 +63,47 @@ export function serve() {
           );
         return;
       }
+      // A host notification, never a JS or MCP operation. Serialize teardown
+      // with the next cell without discarding its variables or app grants.
+      if (msg?.method === "endActivity" && msg.id === undefined) {
+        ending ??= session
+          .endActivity()
+          .catch(stop)
+          .finally(() => {
+            ending = undefined;
+          });
+        return;
+      }
       if (!Number.isSafeInteger(msg?.id))
         throw new CuaError("invalid_id", "Expected an integer id");
       id = msg.id;
       if (msg.method !== "run" && msg.method !== "reset")
         throw new CuaError("unknown_method", "Use run or reset");
+      if (ending) await ending;
+      if (stopped) return;
+      if (
+        process.platform === "darwin" &&
+        msg.method === "run" &&
+        msg.continuousActivity === true
+      )
+        supportsEndActivity = true;
       const result =
         msg.method === "reset"
           ? session.reset()
-          : await session.run(msg.params);
+          : await session.run(
+              msg.params,
+              undefined,
+              supportsEndActivity,
+              msg.screenControl === true,
+            );
       if (Buffer.byteLength(JSON.stringify(result)) > 11 * 1024 * 1024)
         throw new CuaError(
           "output_limit",
           "Observation too large for Desktop. Inspect fewer values or use the accessibility tree.",
         );
-      if (!stopped) send({ id, result });
+      if (!stopped) send({ id, result, supportsEndActivity });
     } catch (error) {
-      if (!stopped) send({ id, error: reason(error) });
+      if (!stopped) send({ id, error: reason(error), supportsEndActivity });
     }
   };
   process.stdin.once("end", stop);

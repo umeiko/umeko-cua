@@ -31,7 +31,20 @@ const window = { ...app, windowId: id };
 const element = { ...window, snapshotId: id, elementId: id };
 const pixel = z.number().int().min(0).max(65535);
 const point = { ...window, frameId: id, x: pixel, y: pixel };
+const display = { displayId: id };
+const screenPoint = { ...display, frameId: id, x: pixel, y: pixel };
 const text = z.string().max(65536);
+export const Displays = z
+  .array(
+    z.object({
+      id,
+      name: z.string().max(1024),
+      primary: z.boolean(),
+      width: pixel.positive(),
+      height: pixel.positive(),
+    }),
+  )
+  .max(64);
 export const App = z.object({ id, name: z.string().max(1024) });
 export type Application = z.infer<typeof App>;
 export const Windows = z
@@ -43,8 +56,23 @@ export const Consent = z.strictObject({
   sessionControl: z.literal(true).optional(),
 });
 export const operations = {
+  wait: z.strictObject({ ms: z.number().int().min(0).max(10000) }),
   listApps: z.strictObject({}),
+  listDisplays: z.strictObject({}),
+  displayReadScreen: z.strictObject(display),
+  displayScreenshot: z.strictObject(display),
+  displayClick: z.strictObject(screenPoint),
+  displayScroll: z.strictObject({
+    ...screenPoint,
+    delta: z
+      .number()
+      .int()
+      .min(-12000)
+      .max(12000)
+      .refine((n) => n !== 0),
+  }),
   getWindows: z.strictObject(app),
+  focus: z.strictObject(window),
   tree: z.strictObject(window),
   screenshot: z.strictObject(window),
   readScreen: z.strictObject(window),
@@ -80,7 +108,7 @@ export function validate(
 export type Content =
   | { type: "text"; text: string }
   | { type: "image"; data: string; mimeType: "image/png" };
-export function content(values: unknown[]): Content[] {
+export function content(values: unknown[], includeBounds = false): Content[] {
   if (!values.length)
     return [
       {
@@ -88,7 +116,7 @@ export function content(values: unknown[]): Content[] {
         text: "No output. Use inspect(value) to return an observation.",
       },
     ];
-  return values.map((value) => {
+  return values.flatMap<Content>((value) => {
     if (
       typeof value === "object" &&
       value !== null &&
@@ -98,7 +126,28 @@ export function content(values: unknown[]): Content[] {
       typeof value.data === "string" &&
       value.data.startsWith("iVBORw0KGgo")
     ) {
-      return { type: "image", mimeType: "image/png", data: value.data };
+      const image: Content = {
+        type: "image",
+        mimeType: "image/png",
+        data: value.data,
+      };
+      if (
+        includeBounds &&
+        "width" in value &&
+        typeof value.width === "number" &&
+        "height" in value &&
+        typeof value.height === "number"
+      ) {
+        const size = {
+          width: value.width,
+          height: value.height,
+          ...("displayId" in value && typeof value.displayId === "string"
+            ? { displayId: value.displayId }
+            : { active: "active" in value && value.active === true }),
+        };
+        return [{ type: "text", text: JSON.stringify(size) }, image];
+      }
+      return image;
     }
     return {
       type: "text",
