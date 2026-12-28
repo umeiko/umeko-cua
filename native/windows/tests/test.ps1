@@ -2,7 +2,8 @@
 param (
     [Parameter(Mandatory = $true)]
     [string] $OutputDirectory,
-    [switch] $WindowOnly
+    [switch] $WindowOnly,
+    [switch] $CursorOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,6 +11,16 @@ Add-Type -AssemblyName System.Drawing
 $helper = & (Join-Path $PSScriptRoot '..\build.ps1') -OutputDirectory $OutputDirectory
 $fixtureExe = Join-Path (Split-Path -Parent $helper) ('CuaFixture-' + [guid]::NewGuid().ToString('N') + '.exe')
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$cursorExe = Join-Path (Split-Path -Parent $helper) ('CursorTest-' + [guid]::NewGuid().ToString('N') + '.exe')
+try {
+    & $compiler /nologo /target:exe /platform:x64 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$cursorExe" (Join-Path $PSScriptRoot 'Cursor.cs')
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to build cursor test' }
+    & $cursorExe $helper
+    if ($LASTEXITCODE -ne 0) { throw 'Cursor test failed' }
+} finally {
+    if (Test-Path -LiteralPath $cursorExe) { Remove-Item -LiteralPath $cursorExe -Force }
+}
+if ($CursorOnly) { return }
 & $compiler /nologo /target:winexe /platform:x64 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$fixtureExe" (Join-Path $PSScriptRoot 'Fixture.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Failed to build fixture' }
 
@@ -27,7 +38,7 @@ function Invoke-HelperRequest([string] $Method, [hashtable] $Parameters = @{}, [
         return
     }
     if ($reply.error) { throw "$Method failed $($reply.error.code) $($reply.error.message)" }
-    if ($Method -in @('invoke','setValue','toggle','select','click','scroll','pressKey','typeText')) {
+    if ($Method -in @('invoke','setValue','toggle','select','choose','click','scroll','pressKey','typeText')) {
         if (!$reply.result.dispatched) { throw "$Method was not dispatched" }
         return
     }
@@ -120,9 +131,20 @@ try {
     Invoke-HelperRequest click ($target + $point) stale_frame
     Write-Output 'PASS UIA setValue and invoke confirmed from actual window title, password redaction and stale token checks'
     $tree = Invoke-HelperRequest tree $target
+    $room = $tree.elements | Where-Object { $_.role -eq 'ComboBox' -and $_.name -eq 'Room' }
+    if ($room.value -ne 'First') { throw 'Initial drop-down state unavailable' }
+    $choice = $target + @{snapshotId = $tree.snapshotId; elementId = $room.id}
+    Invoke-HelperRequest choose ($choice + @{value = 'Other'}) not_found
+    Invoke-HelperRequest choose ($choice + @{value = 'Duplicate'}) ambiguous
+    Invoke-HelperRequest choose ($choice + @{value = 'Second'})
+    $tree = Invoke-HelperRequest tree $target
+    if (($tree.elements | Where-Object { $_.role -eq 'ComboBox' }).value -ne 'Second') { throw 'Drop-down selection failed' }
+    Write-Output 'PASS exact Windows dropdown, missing and duplicate choices'
     $option = $tree.elements | Where-Object { $_.name -eq 'Fixture option' }
     $secret = $tree.elements | Where-Object { $_.password }
     $button = $tree.elements | Where-Object { $_.name -eq 'Apply' }
+    $changedEdit = $tree.elements | Where-Object { $_.role -eq 'Edit' -and !$_.password }
+    if ($changedEdit.value -ne 'fixture-test' -or $null -ne $secret.value) { throw 'Incorrect edit value / password redaction' }
     if ($option.toggleState -ne 'off' -or $null -ne $secret.toggleState -or $null -ne $secret.selected) {
         throw 'Invalid control states'
     }
@@ -160,6 +182,9 @@ try {
         $display = $grant + @{displayId = $primary.id}
         $null = Invoke-HelperRequest focus ($target + $grant)
         Start-Sleep -Milliseconds 250
+        $crop = Invoke-HelperRequest displayScreenshot ($display + @{region=@{x=0; y=0; width=120; height=90}})
+        if ($crop.width -lt 120 -or $crop.height -lt 90) { throw 'Unexpected display region size' }
+        Invoke-HelperRequest displayScreenshot ($display + @{region=@{x=$primary.width; y=0; width=100; height=90}}) invalid_region
         $shot = Invoke-HelperRequest displayScreenshot $display
         if (!$shot.data -or $shot.width -ne $primary.width -or $shot.height -ne $primary.height) { throw 'Invalid display frame' }
         # Fixture starts at (75,75). Map the public textbox to screenshot pixels.
@@ -179,6 +204,7 @@ try {
         if (!$end.ended -or $end.stopped) { throw 'Failed to dismiss indicator' }
         Write-Output 'PASS display authorization, capture, click, single-use frame, Unicode, chord and indicator teardown'
     }
+    & (Join-Path $PSScriptRoot 'labels.ps1') -Window $target
     $fixture.Kill()
     $fixture.WaitForExit()
     Invoke-HelperRequest tree $target stale_window
@@ -208,6 +234,7 @@ try {
     Invoke-HelperRequest invoke ($binding + @{elementId = $apply.id})
     $null = Find-FixtureWindow 'WPF applied fixture-test'
     Write-Output 'PASS WPF read-only rejection, UIA setValue and invoke with title readback'
+    & (Join-Path $PSScriptRoot 'modal.ps1')
 } finally {
     if ($wpf) {
         if (!$wpf.HasExited) { $wpf.Kill(); $wpf.WaitForExit() }

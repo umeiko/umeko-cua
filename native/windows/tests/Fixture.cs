@@ -49,7 +49,11 @@ internal sealed class Fixture : Form
         var option = new CheckBox { Text = "Fixture option", Bounds = new Rectangle(20, 155, 145, 26) };
         var items = new ListBox { Bounds = new Rectangle(180, 152, 130, 76) };
         items.Items.AddRange(new object[] { "First item", "Second item" });
-        Controls.AddRange(new Control[] { editor, password, button, option, items });
+        var rooms = new ComboBox { AccessibleName = "Room", Bounds = new Rectangle(20,199,140,30),
+            DropDownStyle = ComboBoxStyle.DropDownList };
+        rooms.Items.AddRange(new string[] { "First", "Second", "Duplicate", "Duplicate" });
+        rooms.SelectedIndex = 0;
+        Controls.AddRange(new Control[] { editor, password, button, option, items, rooms });
         var overlay = new Fixture(true);
         option.CheckedChanged += delegate { overlay.BackColor = option.Checked ? Color.Black : Color.Magenta; };
         MouseWheel += delegate(object sender, MouseEventArgs args) { overlay.Hide(); Text = "Wheel " + args.Delta; };

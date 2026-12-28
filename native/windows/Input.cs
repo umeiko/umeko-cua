@@ -32,8 +32,10 @@ internal static partial class Program
 
     private static void Post(Target target, IntPtr child, uint msg, int key, int data)
     {
-        if (!InTarget(target, child) || !IsWindowEnabled(child) || !IsWindowEnabled(target.Hwnd) ||
-            !IsWindowVisible(child)) throw Stale();
+        if (!IsWindowEnabled(target.Hwnd)) throw Blocked();
+        CheckRelationship(target);
+        if (!InTarget(target,child) || !IsWindowVisible(child)) throw Stale();
+        if (!IsWindowEnabled(child)) throw new Failure("disabled","The selected control is disabled.");
         // Even a partially delivered sequence can change the window's contents.
         frame = null;
         if (!PostMessage(child, msg, new IntPtr(key), new IntPtr(data)))
@@ -47,23 +49,9 @@ internal static partial class Program
         return (p.X & 65535) | (p.Y << 16);
     }
 
-    private static void Mouse(Target target, string method, Params p)
+    private static IntPtr WindowChildAt(Target target, Point screen)
     {
-        if (frame == null || Read(p, "frameId") != frame.Id) throw StaleFrame();
-        frame.Check(target);
-        var screen = new Point { X = Number(p, "x"), Y = Number(p, "y") };
-        if (screen.X < 0 || screen.Y < 0 || screen.X >= frame.Region.Width || screen.Y >= frame.Region.Height)
-            throw new Failure("invalid_params", "Point lies outside the captured client.");
-        screen.X += frame.Region.X;
-        screen.Y += frame.Region.Y;
-        var child = target.Hwnd;
-        if (!ClientToScreen(child, ref screen)) throw Stale();
-        if (Granted(p,"continuousActivity"))
-        {
-            Indicator.Show(target.Hwnd,System.Drawing.Rectangle.Empty,new System.Drawing.Point(screen.X,screen.Y));
-            var check = new Point { X = Number(p,"x") + frame.Region.X, Y = Number(p,"y") + frame.Region.Y };
-            if (!ClientToScreen(child,ref check) || check.X != screen.X || check.Y != screen.Y) throw StaleFrame();
-        }
+        IntPtr child = target.Hwnd;
         // Hit-test only descendants, without consulting the desktop's z-order.
         for (int depth = 0; depth < 32; depth++)
         {
@@ -75,10 +63,53 @@ internal static partial class Program
                 throw new Failure("unsupported", "Cannot resolve a child within this client.");
             child = next;
         }
+        return child;
+    }
+
+    private static Params Mouse(Target target, string method, Params p)
+    {
+        if (frame == null || Read(p, "frameId") != frame.Id) throw StaleFrame();
+        frame.Check(target);
+        int x = Number(p,"x"), y = Number(p,"y");
+        int scale = frame.Scale;
+        if (x < 0 || y < 0 || x >= frame.Region.Width * scale || y >= frame.Region.Height * scale)
+            throw new Failure("invalid_params", "Point lies outside the captured client.");
+        var localPoint = new Point { X = x / scale + frame.Region.X, Y = y / scale + frame.Region.Y };
+        var screen = localPoint;
+        var child = target.Hwnd;
+        if (!ClientToScreen(child, ref screen)) throw Stale();
+        var original = screen;
+        var sample = new System.Drawing.Rectangle(screen.X-x/scale,screen.Y-y/scale,frame.Region.Width,frame.Region.Height);
+        var snap = method == "click" ? HitTarget.Find(target,original,sample) : null;
+        if (snap != null) screen = snap.Point;
+        var result = new Params { {"dispatched",true} };
+        if (method == "click")
+        {
+            result["snapped"] = snap != null;
+            result["x"] = snap == null ? x : (screen.X-sample.X)*scale + scale/2;
+            result["y"] = snap == null ? y : (screen.Y-sample.Y)*scale + scale/2;
+        }
+        if (Granted(p,"continuousActivity"))
+            Indicator.Show(target.Hwnd,System.Drawing.Rectangle.Empty,new System.Drawing.Point(screen.X,screen.Y));
+        if (snap != null)
+        {
+            target.Check();
+            frame.Check(target);
+            CheckClientPatch(target,original,screen,sample);
+            snap.Check(target,original,sample);
+        }
+        if (Granted(p,"continuousActivity") || snap != null)
+        {
+            var check = localPoint;
+            if (!ClientToScreen(child,ref check) || check.X != original.X || check.Y != original.Y) throw StaleFrame();
+        }
+        child = WindowChildAt(target,screen);
+        if (snap != null && (WindowFromPoint(screen) != child || !InTarget(target,WindowFromPoint(original))))
+            throw StaleFrame();
         if (method == "click" && InvokeFormsButton(target, child, screen))
         {
             if (Granted(p,"continuousActivity")) Indicator.Click();
-            return;
+            return result;
         }
         var origin = new Point();
         if (!ClientToScreen(child, ref origin) || !PhysicalToLogicalPointForPerMonitorDPI(child, ref screen) ||
@@ -98,7 +129,8 @@ internal static partial class Program
             Post(target, child, 0x0201, 1, lParam); // WM_LBUTTONDOWN / UP
             Post(target, child, 0x0202, 0, lParam);
         }
-        if (Granted(p,"continuousActivity")) Indicator.Click();
+        if (method == "click" && Granted(p,"continuousActivity")) Indicator.Click();
+        return result;
     }
 
     private static IntPtr Focus(Target target)
@@ -131,7 +163,8 @@ internal static partial class Program
         }
         object modifiers;
         if (p.TryGetValue("modifiers", out modifiers) && (!(modifiers is IList) || ((IList)modifiers).Count > 0))
-            throw new Failure("unsupported", "Modifier chords require keyboard state and are unavailable in background mode.");
+            throw new Failure("unsupported", "Modifier chords require keyboard state and are unavailable in background mode. No input sent. " +
+                "Use win.setValue(id,text) for an edit, or with desktop consent verify the foreground via screen.screenshot() before screen.pressKey('l',['Control']).");
         string key = Read(p, "key");
         int vk;
         if (!keys.TryGetValue(key, out vk))

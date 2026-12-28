@@ -23,3 +23,12 @@ Each call runs a JavaScript cell with top-level await. Reuse handles within a tu
 ## Window input and returned frames
 
 On Windows prefer `win.setValue(editId,text)` and `win.invoke(buttonId)` from a current `win.tree()` for background controls. Focus is subject to Windows foreground policy. If it fails, do not send blind keystrokes. Reusing a live window handle across cells preserves the last unused frame. A cropped `win.screenshot({region:{x,y,width,height}})` uses client pixels. Clicks on that frame use coordinates relative to the crop. Use `inspect(await win.click([x,y],{thenCapture:true}))` to receive a fresh whole-window frame after one click. Verify the result before any further input. A top-level `return` emits its value and ends the cell before its new bindings are published.
+
+## Windows forms and taskbar
+
+On Windows, `inspect(await win.readScreen())` pairs a numbered image with the current window’s accessible controls. A blocked owner can show its own active modal dialog. Use `await win.click(3)` for a number or `await win.click(id)` for a control ID from the latest tree. For detail, `inspect(await win.zoom({x:40,y:50,width:240,height:160},2))` captures a new region. Use its own pixel coordinates. Refresh after input. A receipt reports observed changes. Check the resulting state before any retry.
+
+- Prefer exact UI Automation names for forms. Inspect the tree, then use win.fill({Name:"A", Count:"12"}) on uniquely named Edit fields, win.setChecked("Projector",true) on a CheckBox and win.choose("Room","West") on a standard Windows ComboBox. Recheck verified, value and toggleState before submitting. An error may leave some fields updated. Find controls again after each input.
+- With local Windows desktop consent use `let app = await cua.openApp("writer"); inspect(app)`. Continue with `await app.getWindow()` only if `app.opened === true`. Ask about ambiguous candidates. Check the current window before retrying an unconfirmed launch. `getApp` only selects a running application.
+- For an explicit taskbar click use `let s = await cua.getDisplay()`, select a single item from `await s.taskbar()` and call `await s.click(item.point)` before another observation. Verify focus before typing.
+- Window and display clicks can correct a near miss by a unique low-risk control. Check `snapped` and the reported screenshot coordinates. Reobserve after input.

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Session } from "../dist/session.js";
 import { validate } from "../dist/protocol.js";
 
-function fixture(t, platform = "darwin") {
+function fixture(t, platform = "darwin", point = null) {
   const calls = [];
   let next = 0;
   const session = new Session(
@@ -32,10 +32,16 @@ function fixture(t, platform = "darwin") {
             width: 1024,
             height: 768,
           };
+          if (platform === "win32") Object.assign(result, {foreground:"SearchHost",foregroundTitle:"Test private title"});
+          if (params.taskbar)
+            return { ...result, buttons:[{kind:"search", name:"Search", point:[777,22]}] };
           if (method === "displayReadScreen")
             return { ...result, labels: [{ text: "A B", point: [52, 300] }] };
           return { ...result, mimeType: "image/png", data: "iVBORw0KGgo=" };
         }
+        if (method === "displayTypeText" && platform === "win32")
+          return {dispatched:true,queryVerified:params.text === "Fixture"};
+        if (point && (method === "click" || method === "displayClick")) return point;
         if (method === "endActivity") return { ended: true };
         return { dispatched: true };
       },
@@ -205,3 +211,44 @@ for (const platform of ["win32", "x11"]) {
     },
   );
 }
+
+test("Windows taskbar and crop share the display grant and one-use observation", async t => {
+  const { calls, run } = fixture(t, "win32");
+  await run("const d=await cua.getDisplay();const bar=await d.taskbar()");
+  assert.equal(calls.at(-1)[1].taskbar, true);
+  await run("await d.click(bar[0].point)");
+  assert.equal(calls.at(-1)[1].x, 777);
+  await assert.rejects(run("await d.click(bar[0].point)"), {code:"stale_frame"});
+  const region = {x:5,y:2,width:400,height:90};
+  await run("await d.screenshot({region:"+JSON.stringify(region)+"})");
+  assert.deepEqual(calls.at(-1)[1].region, region);
+  await assert.rejects(run("await d.screenshot({x:0,y:0,width:0,height:1})"), {code:"invalid_params"});
+  await assert.rejects(run("await d.taskbar()", false), {code:"denied"});
+  assert.throws(() => validate("displayScreenshot",{displayId:"1",region,taskbar:true}), {code:"invalid_params"});
+  const other = fixture(t, "darwin");
+  assert.equal((await other.run("inspect(typeof (await cua.getDisplay()).taskbar)")).content[0].text,"undefined");
+});
+
+test("Windows Search exposes readback without a title or image in ordinary status checks", async t => {
+  const { run, calls } = fixture(t, "win32");
+  const shot = await run("let s=await cua.getDisplay();inspect(await s.screenshot())");
+  const meta = JSON.parse(shot.content[0].text);
+  assert.equal(meta.foreground,"SearchHost");
+  assert.equal("foregroundTitle" in meta,false);
+  const typed = await run("inspect(await s.typeText('Fixture'))");
+  assert.deepEqual(JSON.parse(typed.content[0].text),{dispatched:true,queryVerified:true});
+  const status = await run("let v=await s.screenshot();inspect(v.foregroundTitle.includes('private'))");
+  assert.deepEqual(status.content,[{type:"text",text:"true"}]);
+  assert.equal(calls.filter(([m])=>m==="displayTypeText").length,1);
+});
+
+test("corrected pointer reports the actual point once, even after a capture",async t=>{
+  const point={dispatched:true,snapped:true,x:22,y:30};
+  const {run}=fixture(t,"win32",point);
+  const result=await run("let s=await cua.getDisplay(); await s.screenshot(); await s.click([17,30])");
+  assert.deepEqual(JSON.parse(result.content[0].text),point);
+  assert.equal((await run("await s.screenshot();inspect(await s.click([17,30]))")).content.length,1);
+  const w=await run('let w=await cua.getWindow("App"); await w.screenshot(); inspect(await w.click([17,30],{thenCapture:true}))');
+  assert.deepEqual(JSON.parse(w.content.at(-1).text),point);
+  assert.equal((await run("inspect(1)")).content.length,1);
+});

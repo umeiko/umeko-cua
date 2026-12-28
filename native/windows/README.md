@@ -2,6 +2,9 @@
 
 Requires an interactive Windows x64 desktop with per-monitor DPI v2 support
 (Windows 10 1703+) and the .NET Framework compiler, UI Automation assemblies and .NET Framework 4.8 SDK (x64 TlbImp). Only the build needs the SDK.
+With local display consent, openApp matches registered AppsFolder names. It invokes the registered item's Open action and checks the identity of the foreground window. It never types into Search or uses a command string. A background launch can remain unconfirmed. Check the returned status before further input.
+Clicks just outside a single eligible control may be corrected by up to five physical pixels to the edge plus a two-pixel inset. The helper rechecks ownership, pixels and accessibility at the destination. Taskbar and scroll coordinates are unchanged.
+
 Run these commands in PowerShell from this directory.
 
     .\build.ps1 -OutputDirectory ..\..\out\windows
@@ -43,6 +46,8 @@ the helper and its tokens. Avoid replaying actions with uncertain results.
   itself change focus while processing requests.
 
 ## Desktop display control
+
+On Windows, `inspect(await win.readScreen())` pairs a numbered image with the current window’s accessible controls. A blocked owner can show its own active modal dialog. Use `await win.click(3)` for a number or `await win.click(id)` for a control ID from the latest tree. For detail, `inspect(await win.zoom({x:40,y:50,width:240,height:160},2))` captures a new region. Use its own pixel coordinates. Refresh after input. A receipt reports observed changes. Check the resulting state before any retry.
 
 With a local Desktop display grant, `win.focus()` requests foreground activation.
 The separate display interface uses physical monitor bounds and scales the preview

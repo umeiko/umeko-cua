@@ -108,7 +108,7 @@ test("element actions retain originating snapshot and raw IDs use the latest rea
   );
   await run('await win.invoke("c"); await win.setValue("b", "文档")');
   assert.deepEqual(calls.slice(-5), [
-    ["invoke", { ...target, snapshotId: "s1", elementId: "a" }],
+    ["clickElement", { ...target, snapshotId: "s1", elementId: "a" }],
     ["invoke", { ...target, snapshotId: "s1", elementId: "a" }],
     ["setValue", { ...target, snapshotId: "s2", elementId: "b", value: "a" }],
     ["invoke", { ...target, snapshotId: "s3", elementId: "c" }],
@@ -320,8 +320,8 @@ test("window and element methods reflect backend support", async (t) => {
     ],
     [
       sdkPlatform("win32"),
-      ["toggle", "select", "pressKey"],
-      ["readScreen", "clickText"],
+      ["toggle", "select", "pressKey", "readScreen", "clickText", "zoom"],
+      [],
     ],
   ]) {
     const { run } = setup(t, {}, platform);

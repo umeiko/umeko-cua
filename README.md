@@ -59,6 +59,10 @@ inspect(await win.tree())
 
 更多示例见 [Computer Use Skill](skills/computer-use/SKILL.md)。模型返回的是 JavaScript，不需要在每次调用时启动单独的脚本解释器。引擎使用 QuickJS WASM，正常完成的单元会保留顶层变量。脚本没有 Node 文件、网络、子进程或模块接口。授权、目标校验和超时在宿主侧处理。允许操作应用也可能间接影响该应用能访问的文件、网络或账号，预览时请使用专门的测试应用。截图可能包含敏感内容，只有需要时才请求。
 
+### Windows 编号操作
+
+`inspect(await win.readScreen())` 同时返回编号图和可访问控件。若主窗口被自身模态弹窗阻塞，返回弹窗内容。按本次编号调用 `await win.click(3)`，或用最近控件树的 ID 调用 `await win.click(id)`。精细操作可用 `inspect(await win.zoom({x:40,y:50,width:240,height:160},2))`，在放大后的图上取点。输入后重新观察，点击回执仅表示观测到的变化，核实业务结果后再决定下一步。
+
 ## 开发与交接
 
 - [协议与生命周期](docs/protocol.md)
@@ -78,5 +82,11 @@ python3 scripts/archive.py out/check out/packages
 ```
 
 归档脚本按名称、版本、操作系统和架构生成不可覆盖的 tar.gz 和 SHA-256 校验文件。相同输入文件、Python 和 zlib 版本下归档顺序、时间、权限和所有者固定。原生编译或签名产生的差异会保留。开发归档仅供本地使用，校验值只对应实际生成的文件。正式发布需要独立版本号和真实资产，再登记目录。不要把本地摘要视为发布凭据。
+
+Windows 本机整屏授权后，`let app = await cua.openApp("writer")` 可用简称从桌面打开应用。`app.opened === true` 后可直接 `await app.getWindow()`。候选不唯一或拼写相近时只返回建议，结果未确认时先核对前台。窗口和桌面点击均可轻微校正唯一低风险控件的边缘误差，并返回 `snapped` 和实际落点。
+
+Windows 的整屏授权允许用 screen.taskbar() 定位当前屏幕的任务栏按钮。确认名称和类型后，将该次观察返回的 point 传给 screen.click。一个观察只用一次。屏幕局部截图 screen.screenshot({region:{x,y,width,height}}) 使用整屏预览坐标，输入点相对于新的截图。锁屏请等待用户返回。Windows 搜索框的 typeText 会额外返回 queryVerified，只说明输入内容与搜索框一致。打开后可在脚本里检查 screenshot() 的 foreground 和 foregroundTitle 是否匹配目标应用，无需返回桌面图。
+
+Windows 的具名控件可用 win.fill({Name:"Alice"})、win.setChecked("Label",true) 和 win.choose("Room","A") 操作。每次写入后重新读取界面。只支持名称唯一的公开控件，choose 适用于标准 Windows 下拉框。注意检查 verified 和最终回执，失败时可能已部分写入。
 
 本仓库采用 MIT 许可证。接口设计参考 [DeepSeek Harness Computer Use](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.4.0-alpha.2/packages/computer-use)。平台实现独立编写。第三方依赖按各自许可证分发。

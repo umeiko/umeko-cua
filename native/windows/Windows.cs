@@ -50,12 +50,14 @@ internal static partial class Program
         internal string App, ClassName;
         internal uint Pid, Thread;
         internal long StartTime;
+        internal Target RedirectedFrom;
 
         internal void Check()
         {
-            Target live = Identify(Hwnd);
+            Target live = Identify(Hwnd, IsTaskbarClass(ClassName));
             if (live == null || live.Pid != Pid || live.Thread != Thread || live.StartTime != StartTime ||
                 live.ClassName != ClassName || live.App != App) throw Stale();
+            CheckRelationship(this);
             if (IsIconic(Hwnd)) throw new Failure("minimized", "Restore the target window first.");
         }
     }
@@ -63,7 +65,33 @@ internal static partial class Program
     private static Failure Stale() { return new Failure("stale_window", "Refresh the application's windows."); }
 
     private static readonly uint Self = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
-    private static Target Identify(IntPtr hwnd)
+    [DllImport("user32")] private static extern IntPtr GetShellWindow();
+    private static bool IsTaskbarClass(string name)
+    {
+        return name == "Shell_TrayWnd" || name == "Shell_SecondaryTrayWnd";
+    }
+
+    private static bool ProtectedApp(string name)
+    {
+        return string.Equals(name,"LockApp",StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name,"LogonUI",StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name,"consent",StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsProtectedSurface(IntPtr hwnd)
+    {
+        uint pid;
+        if (GetWindowThreadProcessId(hwnd,out pid) == 0) return true;
+        try {
+            using (var proc = System.Diagnostics.Process.GetProcessById((int)pid))
+                return ProtectedApp(proc.ProcessName);
+        }
+        catch (System.ComponentModel.Win32Exception) { return true; }
+        catch (ArgumentException) { return true; }
+        catch (InvalidOperationException) { return true; }
+    }
+
+    private static Target Identify(IntPtr hwnd, bool displayInput = false)
     {
         int cloaked;
         const uint GA_ROOT = 2, PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
@@ -75,8 +103,15 @@ internal static partial class Program
         var name = new StringBuilder(256);
         if (GetClassName(hwnd, name, name.Capacity) == 0) return null;
         string className = name.ToString();
-        if (className == "Progman" || className == "WorkerW" || className == "Shell_TrayWnd" ||
-            className == "Shell_SecondaryTrayWnd") return null;
+        if (className == "Progman" || className == "WorkerW") return null;
+        // The taskbar is a display target only. Never grant it as an app window
+        // or accept a look-alike from a process other than the current shell.
+        if (IsTaskbarClass(className))
+        {
+            uint shell;
+            if (!displayInput || GetWindowThreadProcessId(GetShellWindow(), out shell) == 0 || shell != pid)
+                return null;
+        }
 
         IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
         if (process == IntPtr.Zero) return null;
@@ -94,6 +129,7 @@ internal static partial class Program
             }
             if (!GetProcessTimes(process, out start, out exit, out kernel, out user) ||
                 !GetExitCodeProcess(process, out code) || code != 259) return null; // STILL_ACTIVE
+            if (ProtectedApp(Path.GetFileNameWithoutExtension(path.ToString()))) return null;
             return new Target { App = path.ToString(), StartTime = start, Pid = pid,
                 Thread = thread, ClassName = className, Hwnd = hwnd };
         }
@@ -122,7 +158,10 @@ internal static partial class Program
     {
         var seen = new HashSet<string>();
         var result = new List<object>();
-        bool completed = EnumWindows(delegate(IntPtr hwnd, IntPtr ignored) {
+        // EnumWindows can omit the focused WinUI window (notably Windows
+        // Search). Include that exact window under the usual identity checks.
+        IntPtr foreground = GetForegroundWindow();
+        EnumProc visit = delegate(IntPtr hwnd, IntPtr ignored) {
             var target = Identify(hwnd);
             if (target == null) return true;
             if (app == null)
@@ -139,6 +178,10 @@ internal static partial class Program
                 result.Add(new { id = target.Id, title = title.ToString(), minimized = IsIconic(hwnd) });
             }
             return result.Count < 512;
+        };
+        visit(foreground,IntPtr.Zero);
+        bool completed = EnumWindows(delegate(IntPtr hwnd, IntPtr ignored) {
+            return hwnd == foreground || visit(hwnd,ignored);
         }, IntPtr.Zero);
         if (!completed && result.Count < 512) throw new Failure("enumeration_failed", "Window enumeration failed.");
         if (app != null)
@@ -166,8 +209,11 @@ internal static partial class Program
         internal readonly string Id = Token();
         internal Target Owner;
         internal int Width, Height;
+        internal int Scale = 1;
         internal uint Dpi;
         internal Rectangle Region;
+        internal byte[] Preview;
+        internal Snapshot NumberedControls;
 
         internal void Check(Target target)
         {
@@ -199,7 +245,7 @@ internal static partial class Program
         finally { image.UnlockBits(pixels); }
     }
 
-    private static object Screenshot(Target target, System.Collections.Generic.Dictionary<string,object> p)
+    private static Dictionary<string,object> Screenshot(Target target, Dictionary<string,object> p)
     {
         frame = null;
         Rect rect;
@@ -245,9 +291,12 @@ internal static partial class Program
             // Leave room for JSON metadata inside the host's 16 MiB line limit.
             if ((stream.Length + 2) / 3 * 4 > 15 * 1024 * 1024)
                 throw new Failure("image_too_large", "PNG exceeds the inline limit. Resize the window.");
+            next.Preview = stream.ToArray();
             frame = next;
-            return new { data = Convert.ToBase64String(stream.GetBuffer(), 0, (int)stream.Length),
-                active = GetForegroundWindow() == target.Hwnd, mimeType = "image/png", width = region.Width, height = region.Height, frameId = next.Id };
+            return new Dictionary<string,object> {
+                {"data", Convert.ToBase64String(next.Preview)}, {"active", GetForegroundWindow() == target.Hwnd},
+                {"mimeType", "image/png"}, {"width", region.Width}, {"height", region.Height}, {"frameId", next.Id}
+            };
         }
     }
 }

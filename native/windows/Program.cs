@@ -53,7 +53,25 @@ internal static partial class Program
             return DisplayCommand(method,p);
         if (method == "listApps") return Enumerate(null);
         if (method == "getWindows") return Enumerate(Read(p, "appId"));
-        Target target = Resolve(Read(p, "appId"), Read(p, "windowId"));
+        Target requested = Resolve(Read(p, "appId"), Read(p, "windowId"));
+        bool observe = method == "tree" || method == "screenshot" || method == "readScreen";
+        bool coordinate = method == "click" || method == "scroll";
+        bool element = method == "clickElement" || method == "invoke" || method == "choose" ||
+            method == "setValue" || method == "toggle" || method == "select";
+        // Reading the tree is not input. Retain the numbered observation on
+        // its one live frame, never reinterpret its ordinals in a newer tree.
+        if (method == "clickElement" && frame != null && frame.NumberedControls != null &&
+            frame.NumberedControls.Id == Read(p,"snapshotId"))
+        {
+            InputTarget(requested,frame.Owner,false);
+            frame.Check(frame.Owner);
+            snapshot = frame.NumberedControls;
+        }
+        Target target = requested;
+        if (observe) target = ObservationTarget(requested);
+        else if (coordinate) target = InputTarget(requested, frame == null ? null : frame.Owner, true);
+        else if (element) target = InputTarget(requested, snapshot == null ? null : snapshot.Owner, false);
+        else if (!IsWindowEnabled(requested.Hwnd)) throw Blocked();
         if (method == "focus")
         {
             if (!Granted(p,"screenControl") || !Granted(p,"continuousActivity")) throw new Failure("denied","Desktop consent required.");
@@ -61,21 +79,29 @@ internal static partial class Program
                 throw new Failure("no_focus","Windows did not grant foreground focus. Use win.tree(), win.setValue(editId,text) or win.invoke(buttonId) without focus; do not send blind keys.");
             if (GetForegroundWindow() != target.Hwnd) throw Stale();
         }
-        if (Granted(p,"continuousActivity") && method != "click" && method != "scroll")
+        if (Granted(p,"continuousActivity") && !coordinate)
             Indicator.Show(target.Hwnd,System.Drawing.Rectangle.Empty,null);
-        if (method != "tree" && method != "screenshot") ForgetDisplay();
-        switch (method)
+        if (observe)
         {
-            case "focus": break;
-            case "tree": return Tree(target);
-            case "screenshot": return Screenshot(target,p);
-            case "invoke": case "setValue": case "toggle": case "select":
-                AccessibleAction(target, method, p);
-                break;
-            case "click": case "scroll": Mouse(target, method, p); break;
-            case "typeText": case "pressKey": Keyboard(target, method, p); break;
-            default: throw new Failure("unknown_method", "Method is not supported.");
+            var result = method == "tree" ? Tree(target) : method == "readScreen" ? ReadScreen(target,p) : Screenshot(target,p);
+            return DescribeTarget(target,result);
         }
+        ForgetDisplay();
+        if (coordinate)
+        {
+            var probe = method == "click" ? new ClickProbe(target) : null;
+            var result = Mouse(target,method,p);
+            return probe == null ? result : probe.Finish(result);
+        }
+        if (element)
+        {
+            var probe = method == "clickElement" || method == "invoke" ? new ClickProbe(target,p) : null;
+            AccessibleAction(target,method,p);
+            if (method == "clickElement") snapshot = null;
+            if (probe != null) return probe.Finish(new Params { {"dispatched",true} });
+        }
+        else if (method == "typeText" || method == "pressKey") Keyboard(target,method,p);
+        else if (method != "focus") throw new Failure("unknown_method", "Method is not supported.");
         return new { dispatched = true };
     }
 

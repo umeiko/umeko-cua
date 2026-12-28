@@ -625,3 +625,35 @@ test("a late Stop remains effective when a Mac capture helper exits", async (t) 
   session.reset();
   await session.run({ code: select });
 });
+
+test("Windows form helpers re-find each named field, verify results and avoid duplicate toggles", async t => {
+  let version = 0;
+  const state = {Name:"", Count:"", Room:"East", Projector:"off"};
+  const sent = [];
+  const session = new Session(async () => "session", () => ({
+    async request(method, p) {
+      if (method === "listApps") return [{id:"a",name:"Fixture"}];
+      if (method === "getWindows") return [{id:"w",title:"Window"}];
+      if (method === "tree") {
+        const elements = Object.entries(state).map(([name,value]) => ({
+          name, id:name, enabled:true, password:false,
+          role:name==="Room"?"ComboBox":name==="Projector"?"CheckBox":"Edit",
+          ...(name==="Projector"?{toggleState:value}:{value})
+        }));
+        elements.push({id:"secret",name:"Hidden",role:"Edit",password:true,enabled:true});
+        return {snapshotId:String(++version),elements};
+      }
+      assert.equal(p.snapshotId,String(version));
+      sent.push([method,p.elementId]);
+      state[p.elementId] = method==="toggle" ? "on" : p.value;
+      return {dispatched:true};
+    },
+    close() {}
+  }), "win32");
+  t.after(() => session.reset());
+  const run = code => session.run({code}, undefined, true, true);
+  await run('const w=await cua.getWindow("Fixture");await w.fill({Name:"A",Count:"12"});await w.choose("Room","West")');
+  await run('await w.setChecked("Projector",true);await w.setChecked("Projector",true);await w.fill({Count:"12"})');
+  await assert.rejects(run('await w.fill({Hidden:"x"})'), /protected/);
+  assert.deepEqual(sent,[["setValue","Name"],["setValue","Count"],["choose","Room"],["toggle","Projector"]]);
+});

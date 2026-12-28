@@ -2,7 +2,7 @@
   "name": "umeko-cua",
   "version": "0.0.5",
   "private": true,
-  "umekoFeatures": { "captureAfterClick": true, "returnValue": true, "windowsRegion": true },
+  "umekoFeatures": { "captureAfterClick": true, "returnValue": true, "windowsRegion": true, "openApp": true, "windowsReadScreen": true, "windowsTaskbar": true, "windowsSearchFeedback": true, "windowsForms": true },
   "description": "Desktop automation for Umeko and MCP clients",
   "license": "MIT",
   "type": "module",

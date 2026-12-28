@@ -31,6 +31,14 @@ const window = { ...app, windowId: id };
 const element = { ...window, snapshotId: id, elementId: id };
 const pixel = z.number().int().min(0).max(65535);
 const point = { ...window, frameId: id, x: pixel, y: pixel };
+const region = z
+  .strictObject({
+    x: pixel,
+    y: pixel,
+    width: pixel.positive(),
+    height: pixel.positive(),
+  })
+  .optional();
 const display = { displayId: id };
 const screenPoint = { ...display, frameId: id, x: pixel, y: pixel };
 const text = z.string().max(65536);
@@ -58,9 +66,17 @@ export const Consent = z.strictObject({
 export const operations = {
   wait: z.strictObject({ ms: z.number().int().min(0).max(10000) }),
   listApps: z.strictObject({}),
+  runningApp: z.strictObject({ name: id }),
+  openApp: z.strictObject({ name: z.string().trim().min(1).max(128) }),
   listDisplays: z.strictObject({}),
   displayReadScreen: z.strictObject(display),
-  displayScreenshot: z.strictObject(display),
+  displayScreenshot: z.union([
+    z.strictObject({
+      ...display,
+      region,
+    }),
+    z.strictObject({ ...display, taskbar: z.literal(true) }),
+  ]),
   displayClick: z.strictObject(screenPoint),
   displayTypeText: z.strictObject({
     ...display,
@@ -87,12 +103,18 @@ export const operations = {
   tree: z.strictObject(window),
   screenshot: z.strictObject({
     ...window,
-    region: z.strictObject({ x: pixel, y: pixel, width: pixel.positive(), height: pixel.positive() }).optional(),
+    region,
   }),
-  readScreen: z.strictObject(window),
+  readScreen: z.strictObject({
+    ...window,
+    region,
+    scale: z.number().int().min(1).max(4).optional(),
+  }),
+  clickElement: z.strictObject(element),
   invoke: z.strictObject(element),
   toggle: z.strictObject(element),
   select: z.strictObject(element),
+  choose: z.strictObject({ ...element, value: text.min(1).max(256) }),
   setValue: z.strictObject({ ...element, value: text }),
   click: z.strictObject(point),
   scroll: z.strictObject({
@@ -122,6 +144,41 @@ export function validate(
 export type Content =
   | { type: "text"; text: string }
   | { type: "image"; data: string; mimeType: "image/png" };
+// Return the numbered legend alongside the PNG. Keep opaque ids available
+// in the guest for scripting; a model only needs numbers, roles and labels.
+const legend = z
+  .array(
+    z.object({
+      number: pixel.positive(),
+      text: z.string().transform((v) => v.slice(0, 120)),
+      role: z.string().max(80),
+    }),
+  )
+  .max(256);
+function windowInfo(value: object) {
+  const v = value as Record<string, unknown>;
+  const labels =
+    Array.isArray(v.labels) && typeof v.snapshotId === "string"
+      ? legend.safeParse(v.labels)
+      : undefined;
+  const crop = region.safeParse(v.region);
+  return {
+    ...(v.popup === true
+      ? {
+          popup: true,
+          hint: "Use this same window handle to act on the dialog.",
+          popupTitle:
+            typeof v.popupTitle === "string"
+              ? v.popupTitle.slice(0, 160)
+              : undefined,
+        }
+      : {}),
+    ...(labels?.success ? { labels: labels.data } : {}),
+    ...(labels?.success && v.truncated === true ? { truncated: true } : {}),
+    ...(crop.success && crop.data ? { region: crop.data } : {}),
+    ...(typeof v.scale === "number" && v.scale > 1 ? { scale: v.scale } : {}),
+  };
+}
 export function content(values: unknown[], includeBounds = false): Content[] {
   if (!values.length)
     return [
@@ -146,7 +203,9 @@ export function content(values: unknown[], includeBounds = false): Content[] {
         data: value.data,
       };
       if (
-        includeBounds &&
+        (includeBounds ||
+          ("snapshotId" in value && "labels" in value) ||
+          "popup" in value) &&
         "width" in value &&
         typeof value.width === "number" &&
         "height" in value &&
@@ -156,8 +215,17 @@ export function content(values: unknown[], includeBounds = false): Content[] {
           width: value.width,
           height: value.height,
           ...("displayId" in value && typeof value.displayId === "string"
-            ? { displayId: value.displayId }
-            : { active: "active" in value && value.active === true }),
+            ? {
+                displayId: value.displayId,
+                ...("foreground" in value &&
+                typeof value.foreground === "string"
+                  ? { foreground: value.foreground }
+                  : {}),
+              }
+            : {
+                active: "active" in value && value.active === true,
+                ...windowInfo(value),
+              }),
         };
         return [{ type: "text", text: JSON.stringify(size) }, image];
       }
