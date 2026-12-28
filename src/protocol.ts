@@ -85,7 +85,10 @@ export const operations = {
   getWindows: z.strictObject(app),
   focus: z.strictObject(window),
   tree: z.strictObject(window),
-  screenshot: z.strictObject(window),
+  screenshot: z.strictObject({
+    ...window,
+    region: z.strictObject({ x: pixel, y: pixel, width: pixel.positive(), height: pixel.positive() }).optional(),
+  }),
   readScreen: z.strictObject(window),
   invoke: z.strictObject(element),
   toggle: z.strictObject(element),

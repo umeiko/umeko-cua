@@ -58,7 +58,7 @@ internal static partial class Program
         {
             if (!Granted(p,"screenControl") || !Granted(p,"continuousActivity")) throw new Failure("denied","Desktop consent required.");
             if (GetForegroundWindow() != target.Hwnd && !SetForegroundWindow(target.Hwnd))
-                throw new Failure("no_focus","Windows did not grant foreground focus.");
+                throw new Failure("no_focus","Windows did not grant foreground focus. Use win.tree(), win.setValue(editId,text) or win.invoke(buttonId) without focus; do not send blind keys.");
             if (GetForegroundWindow() != target.Hwnd) throw Stale();
         }
         if (Granted(p,"continuousActivity") && method != "click" && method != "scroll")
@@ -68,7 +68,7 @@ internal static partial class Program
         {
             case "focus": break;
             case "tree": return Tree(target);
-            case "screenshot": return Screenshot(target);
+            case "screenshot": return Screenshot(target,p);
             case "invoke": case "setValue": case "toggle": case "select":
                 AccessibleAction(target, method, p);
                 break;

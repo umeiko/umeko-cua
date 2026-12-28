@@ -104,6 +104,20 @@ internal static partial class Program
     private static readonly Dictionary<string, Target> windows = new Dictionary<string, Target>();
     private static readonly Queue<string> order = new Queue<string>();
 
+    // Bind to the same process launch, HWND, UI thread and class, never title or list index.
+    private static Target Bind(Target next)
+    {
+        foreach (var known in windows.Values)
+            if (known.Hwnd == next.Hwnd && known.Pid == next.Pid && known.Thread == next.Thread &&
+                known.StartTime == next.StartTime && known.ClassName == next.ClassName && known.App == next.App)
+                return known;
+        next.Id = Token();
+        if (order.Count >= 1024) windows.Remove(order.Dequeue());
+        order.Enqueue(next.Id);
+        windows.Add(next.Id, next);
+        return next;
+    }
+
     private static object Enumerate(string app)
     {
         var seen = new HashSet<string>();
@@ -120,15 +134,22 @@ internal static partial class Program
             {
                 var title = new StringBuilder(1024);
                 GetWindowText(hwnd, title, title.Capacity);
-                target.Id = Token();
-                if (order.Count >= 1024) windows.Remove(order.Dequeue());
-                order.Enqueue(target.Id);
-                windows.Add(target.Id, target);
+                target = Bind(target);
+                seen.Add(target.Id);
                 result.Add(new { id = target.Id, title = title.ToString(), minimized = IsIconic(hwnd) });
             }
             return result.Count < 512;
         }, IntPtr.Zero);
         if (!completed && result.Count < 512) throw new Failure("enumeration_failed", "Window enumeration failed.");
+        if (app != null)
+        {
+            foreach (string key in order.ToArray())
+            {
+                Target bound;
+                if (windows.TryGetValue(key, out bound) && bound.App == app && !seen.Contains(key))
+                    windows.Remove(key);
+            }
+        }
         return result;
     }
 
@@ -146,6 +167,7 @@ internal static partial class Program
         internal Target Owner;
         internal int Width, Height;
         internal uint Dpi;
+        internal Rectangle Region;
 
         internal void Check(Target target)
         {
@@ -177,7 +199,7 @@ internal static partial class Program
         finally { image.UnlockBits(pixels); }
     }
 
-    private static object Screenshot(Target target)
+    private static object Screenshot(Target target, System.Collections.Generic.Dictionary<string,object> p)
     {
         frame = null;
         Rect rect;
@@ -186,6 +208,18 @@ internal static partial class Program
             (long)rect.Right * rect.Bottom > 12000000 || rect.Right > 32767 || rect.Bottom > 32767)
             throw new Failure("unsupported_size", "Invalid client size or more than 12 megapixels.");
         var next = new Frame { Owner = target, Width = rect.Right, Height = rect.Bottom, Dpi = dpi };
+        var region = new Rectangle(0, 0, next.Width, next.Height);
+        object raw;
+        if (p.TryGetValue("region", out raw))
+        {
+            var r = raw as Dictionary<string,object>;
+            if (r == null) throw new Failure("invalid_params","Expected a region.");
+            region = new Rectangle(Number(r,"x"), Number(r,"y"), Number(r,"width"), Number(r,"height"));
+            if (region.X < 0 || region.Y < 0 || region.Width <= 0 || region.Height <= 0 ||
+                region.Width > next.Width - region.X || region.Height > next.Height - region.Y)
+                throw new Failure("invalid_params","Region must be inside the client in native pixels.");
+        }
+        next.Region = region;
         using (var image = new Bitmap(next.Width, next.Height, PixelFormat.Format24bppRgb))
         using (var stream = new MemoryStream())
         {
@@ -206,13 +240,14 @@ internal static partial class Program
             next.Check(target);
             if (IsBlack(image))
                 throw new Failure("capture_blank", "All-black client. No coordinate frame available.");
-            image.Save(stream, ImageFormat.Png);
+            if (region.Size == image.Size) image.Save(stream, ImageFormat.Png);
+            else using (var crop = image.Clone(region, image.PixelFormat)) crop.Save(stream, ImageFormat.Png);
             // Leave room for JSON metadata inside the host's 16 MiB line limit.
             if ((stream.Length + 2) / 3 * 4 > 15 * 1024 * 1024)
                 throw new Failure("image_too_large", "PNG exceeds the inline limit. Resize the window.");
             frame = next;
             return new { data = Convert.ToBase64String(stream.GetBuffer(), 0, (int)stream.Length),
-                active = GetForegroundWindow() == target.Hwnd, mimeType = "image/png", width = next.Width, height = next.Height, frameId = next.Id };
+                active = GetForegroundWindow() == target.Hwnd, mimeType = "image/png", width = region.Width, height = region.Height, frameId = next.Id };
         }
     }
 }

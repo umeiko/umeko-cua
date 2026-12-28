@@ -33,6 +33,7 @@ export function compileCell(code: string): string {
   const program = parse(code, {
     ecmaVersion: 2022,
     allowAwaitOutsideFunction: true,
+    allowReturnOutsideFunction: true,
   });
   const names = new Set<string>();
   for (const node of program.body) {
@@ -52,5 +53,12 @@ export function compileCell(code: string): string {
     const arg = name === "v" ? "_" : "v";
     return `${helper}(${JSON.stringify(name)},()=>${name},${arg}=>{${name}=${arg}});`;
   });
-  return `(async (${helper}) => { "use strict";\n${code}\n;\n${publish.join("\n")}\n})`;
+  // A top-level return ends the cell; serialize it through the bounded inspect channel.
+  return `(async (${helper}) => { "use strict";
+    return (async () => {
+      ${code}
+      ;
+      ${publish.join("\n")}
+    })().then(value => { if (value !== undefined) inspect(value); });
+  })`;
 }

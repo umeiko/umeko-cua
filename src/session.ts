@@ -223,10 +223,10 @@ export class Session {
           );
         this.grants.set(id, allowed);
       }
-      // macOS reuses an ID only for the same AXWindow and process launch.
+      // macOS and Windows reuse IDs only for verified live windows.
       // Retire every handle on failure, and never match by title or order.
       const previous =
-        this.platform === "darwin" || this.platform === "mac-ax"
+        this.platform === "darwin" || this.platform === "mac-ax" || this.platform === "win32"
           ? this.windows.get(id)
           : undefined;
       this.windows.delete(id);

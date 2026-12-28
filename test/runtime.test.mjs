@@ -375,3 +375,15 @@ test("image accepts an inspected screenshot and a PNG data URL without fetching 
     ["listApps", "getWindows", "screenshot"],
   );
 });
+
+test("Windows crop and captured click survive handle reselection across cells", async t => {
+  const {run, calls} = setup(t);
+  await run(open);
+  await run("await win.screenshot({region:{x:2,y:4,width:30,height:40}})");
+  const result = await run('return await (await (await cua.getApp("Editor")).getWindow("w1")).click([6,7],{thenCapture:true})');
+  assert.deepEqual(result,[image]);
+  assert.deepEqual(calls.find(([name]) => name === "screenshot")[1].region,{x:2,y:4,width:30,height:40});
+  assert.deepEqual(calls.slice(-3).map(c => c[0]), ["click","wait","screenshot"]);
+  assert.equal(calls.at(-3)[1].frameId, "f1");
+  assert.deepEqual(await run("return 4 + 5"), [9]);
+});

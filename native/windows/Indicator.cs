@@ -51,6 +51,33 @@ internal static class Indicator
     private static Panel[] rim;
     private static Bitmap portrait;
     private static IntPtr tracked;
+    private static string caption = "Umeko  ·  正在操作";
+    private static bool background;
+    [DllImport("user32")] private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+    [DllImport("user32")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+    // A covered target must never paint a fake cursor on an unrelated foreground app.
+    // Keep the Stop strip accessible; position the other windows just above the target.
+    private static void Stack()
+    {
+        background = tracked != IntPtr.Zero && tracked != GetForegroundWindow();
+        string text = background ? "Umeko  ·  后台操作" : "Umeko  ·  正在操作";
+        if (caption != text) { caption = text; strip.Invalidate(); }
+        var after = new IntPtr(-1); // HWND_TOPMOST
+        if (background)
+        {
+            after = GetWindow(tracked, 3); // GW_HWNDPREV
+            while (after != IntPtr.Zero && Control.FromHandle(after) is Panel)
+                after = GetWindow(after, 3);
+        }
+        foreach (var edge in rim) Place(edge, after);
+        Place(cursor, after);
+    }
+    private static void Place(Panel panel, IntPtr after)
+    {
+        if (panel.TopMost == background) panel.TopMost = !background;
+        if (background) SetWindowPos(panel.Handle, after, 0,0,0,0, 0x13); // no activate/move/size
+    }
     private static Rectangle box;
     private static Point position;
     private static long expires, pulse;
@@ -95,7 +122,7 @@ internal static class Indicator
                     g.FillRectangle(brush, 18, 0, 204, 36);
                 }
                 using (var brush = new SolidBrush(Color.FromArgb(54, 68, 103))) g.FillRectangle(brush, 175, 5, 54, 26);
-                TextRenderer.DrawText(g, "Umeko  ·  正在操作", SystemFonts.MessageBoxFont, new Point(16, 9), Color.White);
+                TextRenderer.DrawText(g, caption, SystemFonts.MessageBoxFont, new Point(16, 9), Color.White);
                 TextRenderer.DrawText(g, "停止", SystemFonts.MessageBoxFont, new Point(184, 9), Color.White);
             };
             cursor = new Panel(false) { Size = new Size(136, 136) };
@@ -111,8 +138,8 @@ internal static class Indicator
                     if (clock.ElapsedMilliseconds >= expires) Hide();
                     else if (tracked != IntPtr.Zero)
                     {
-                        if (!Front(tracked, out rect)) Hide();
-                        else if (rect != box)
+                        if (!BoundsFor(tracked, out rect)) Hide();
+                        else if (rect != box || background != (tracked != GetForegroundWindow()))
                         {
                             position.Offset(rect.X - box.X, rect.Y - box.Y);
                             Layout(rect, position);
@@ -159,11 +186,11 @@ internal static class Indicator
         }
     }
 
-    private static bool Front(IntPtr hwnd, out Rectangle rect)
+    private static bool BoundsFor(IntPtr hwnd, out Rectangle rect)
     {
         Bounds b;
         rect = Rectangle.Empty;
-        if (hwnd != GetForegroundWindow() || !IsWindowVisible(hwnd) || IsIconic(hwnd) || !GetWindowRect(hwnd, out b)) return false;
+        if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || !GetWindowRect(hwnd, out b)) return false;
         rect = Rectangle.Intersect(Rectangle.FromLTRB(b.L,b.T,b.R,b.B), SystemInformation.VirtualScreen);
         return rect.Width > 4 && rect.Height > 4;
     }
@@ -191,6 +218,7 @@ internal static class Indicator
         Move(position);
         if (!cursor.Visible) cursor.Show();
         if (!strip.Visible) strip.Show();
+        Stack();
     }
     private static void Hide()
     {
@@ -214,7 +242,7 @@ internal static class Indicator
         Point from = Point.Empty;
         bool visible = false;
         strip.Invoke((Action)delegate {
-            if (hwnd != IntPtr.Zero && !Front(hwnd, out area)) { Hide(); return; }
+            if (hwnd != IntPtr.Zero && !BoundsFor(hwnd, out area)) { Hide(); return; }
             if (!strip.Visible || tracked != hwnd || !area.Contains(position))
                 position = new Point(area.Left + Math.Min(32,area.Width/2), area.Top + Math.Min(58,area.Height/2));
             tracked = hwnd;

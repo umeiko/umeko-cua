@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param (
     [Parameter(Mandatory = $true)]
-    [string] $OutputDirectory
+    [string] $OutputDirectory,
+    [switch] $WindowOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -91,6 +92,11 @@ try {
     Invoke-HelperRequest tree ($app + @{windowId = '12345'}) stale_window
     $null = Test-FixtureImage $cover Magenta
     $screen = Test-FixtureImage $target Lime
+    if ((Find-FixtureWindow 'CUA target').id -ne $target.windowId) { throw 'Window identity changed on enumeration' }
+    $crop = Invoke-HelperRequest screenshot ($target + @{region=@{x=30;y=105;width=80;height=30}})
+    if ($crop.width -ne 80 -or $crop.height -ne 30) { throw 'Wrong crop dimensions' }
+    Invoke-HelperRequest click ($target + @{frameId=$crop.frameId;x=80;y=10}) invalid_params
+    $screen = Test-FixtureImage $target Lime
     $point = @{frameId = $screen.frameId; x = 50; y = 120}
     Invoke-HelperRequest click ($cover + $point) stale_frame
     Invoke-HelperRequest click ($target + @{frameId = $screen.frameId; x = -1; y = 5}) invalid_params
@@ -138,35 +144,41 @@ try {
     $null = Find-FixtureWindow 'Applied 2 fixture-test'
     Invoke-HelperRequest pressKey ($target + @{key = 'A'; modifiers = @('Ctrl')}) unsupported
     Write-Output 'PASS targeted wheel, click, unsupported modifier rejection'
+    # Invoking a background button must not implicitly focus the editor.
+    $screen = Invoke-HelperRequest screenshot $target
+    Invoke-HelperRequest click ($target + @{x=50; y=30; frameId=$screen.frameId})
+    Start-Sleep -Milliseconds 100
     Invoke-HelperRequest typeText ($target + @{text = [string][char]0x4e2d})
     $null = Find-FixtureWindow "Character 20013"
     Invoke-HelperRequest pressKey ($target + @{key = "K"; modifiers = @()})
     $null = Find-FixtureWindow "Key K"
     Write-Output "PASS focused text and key messages"
     Invoke-HelperRequest listDisplays @{} denied
-    $grant = @{continuousActivity = $true; screenControl = $true}
-    $primary = Invoke-HelperRequest listDisplays $grant | Where-Object { $_.primary }
-    $display = $grant + @{displayId = $primary.id}
-    $null = Invoke-HelperRequest focus ($target + $grant)
-    Start-Sleep -Milliseconds 250
-    $shot = Invoke-HelperRequest displayScreenshot $display
-    if (!$shot.data -or $shot.width -ne $primary.width -or $shot.height -ne $primary.height) { throw 'Invalid display frame' }
-    # Fixture starts at (75,75). Map the public textbox to screenshot pixels.
-    Add-Type -AssemblyName System.Windows.Forms
-    $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-    $click = $display + @{frameId=$shot.frameId; x=[int](180*$shot.width/$area.Width); y=[int](138*$shot.height/$area.Height)}
-    $null = Invoke-HelperRequest displayClick $click
-    Invoke-HelperRequest displayClick $click stale_frame
-    Start-Sleep -Milliseconds 200
-    $shot = Invoke-HelperRequest displayScreenshot $display
-    $null = Invoke-HelperRequest displayTypeText ($display + @{frameId=$shot.frameId; text=[string][char]0x4e2d})
-    $null = Find-FixtureWindow 'Character 20013'
-    $shot = Invoke-HelperRequest displayScreenshot $display
-    $null = Invoke-HelperRequest displayPressKey ($display + @{frameId=$shot.frameId; key='K'; modifiers=@('Control')})
-    $null = Find-FixtureWindow 'Key K'
-    $end = Invoke-HelperRequest endActivity
-    if (!$end.ended -or $end.stopped) { throw 'Failed to dismiss indicator' }
-    Write-Output 'PASS display authorization, capture, click, single-use frame, Unicode, chord and indicator teardown'
+    if (-not $WindowOnly) {
+        $grant = @{continuousActivity = $true; screenControl = $true}
+        $primary = Invoke-HelperRequest listDisplays $grant | Where-Object { $_.primary }
+        $display = $grant + @{displayId = $primary.id}
+        $null = Invoke-HelperRequest focus ($target + $grant)
+        Start-Sleep -Milliseconds 250
+        $shot = Invoke-HelperRequest displayScreenshot $display
+        if (!$shot.data -or $shot.width -ne $primary.width -or $shot.height -ne $primary.height) { throw 'Invalid display frame' }
+        # Fixture starts at (75,75). Map the public textbox to screenshot pixels.
+        Add-Type -AssemblyName System.Windows.Forms
+        $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        $click = $display + @{frameId=$shot.frameId; x=[int](180*$shot.width/$area.Width); y=[int](138*$shot.height/$area.Height)}
+        $null = Invoke-HelperRequest displayClick $click
+        Invoke-HelperRequest displayClick $click stale_frame
+        Start-Sleep -Milliseconds 200
+        $shot = Invoke-HelperRequest displayScreenshot $display
+        $null = Invoke-HelperRequest displayTypeText ($display + @{frameId=$shot.frameId; text=[string][char]0x4e2d})
+        $null = Find-FixtureWindow 'Character 20013'
+        $shot = Invoke-HelperRequest displayScreenshot $display
+        $null = Invoke-HelperRequest displayPressKey ($display + @{frameId=$shot.frameId; key='K'; modifiers=@('Control')})
+        $null = Find-FixtureWindow 'Key K'
+        $end = Invoke-HelperRequest endActivity
+        if (!$end.ended -or $end.stopped) { throw 'Failed to dismiss indicator' }
+        Write-Output 'PASS display authorization, capture, click, single-use frame, Unicode, chord and indicator teardown'
+    }
     $fixture.Kill()
     $fixture.WaitForExit()
     Invoke-HelperRequest tree $target stale_window

@@ -52,14 +52,16 @@ internal static partial class Program
         if (frame == null || Read(p, "frameId") != frame.Id) throw StaleFrame();
         frame.Check(target);
         var screen = new Point { X = Number(p, "x"), Y = Number(p, "y") };
-        if (screen.X < 0 || screen.Y < 0 || screen.X >= frame.Width || screen.Y >= frame.Height)
+        if (screen.X < 0 || screen.Y < 0 || screen.X >= frame.Region.Width || screen.Y >= frame.Region.Height)
             throw new Failure("invalid_params", "Point lies outside the captured client.");
+        screen.X += frame.Region.X;
+        screen.Y += frame.Region.Y;
         var child = target.Hwnd;
         if (!ClientToScreen(child, ref screen)) throw Stale();
         if (Granted(p,"continuousActivity"))
         {
             Indicator.Show(target.Hwnd,System.Drawing.Rectangle.Empty,new System.Drawing.Point(screen.X,screen.Y));
-            var check = new Point { X = Number(p,"x"), Y = Number(p,"y") };
+            var check = new Point { X = Number(p,"x") + frame.Region.X, Y = Number(p,"y") + frame.Region.Y };
             if (!ClientToScreen(child,ref check) || check.X != screen.X || check.Y != screen.Y) throw StaleFrame();
         }
         // Hit-test only descendants, without consulting the desktop's z-order.
@@ -72,6 +74,11 @@ internal static partial class Program
             if (next == IntPtr.Zero || !InTarget(target, next) || depth == 31)
                 throw new Failure("unsupported", "Cannot resolve a child within this client.");
             child = next;
+        }
+        if (method == "click" && InvokeFormsButton(target, child, screen))
+        {
+            if (Granted(p,"continuousActivity")) Indicator.Click();
+            return;
         }
         var origin = new Point();
         if (!ClientToScreen(child, ref origin) || !PhysicalToLogicalPointForPerMonitorDPI(child, ref screen) ||

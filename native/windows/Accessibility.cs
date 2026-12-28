@@ -117,6 +117,33 @@ internal static partial class Program
         throw StaleSnapshot();
     }
 
+    // WinForms checks the physical mouse position on WM_LBUTTONUP. A background
+    // click can therefore be delivered but ignored. Choose one dispatch path
+    // before sending any input; never follow an uncertain click with a retry.
+    private static bool InvokeFormsButton(Target target, IntPtr child, Point point)
+    {
+        var name = new System.Text.StringBuilder(256);
+        if (child == target.Hwnd || GetClassName(child, name, name.Capacity) == 0 ||
+            !name.ToString().StartsWith("WindowsForms10.BUTTON.", StringComparison.OrdinalIgnoreCase)) return false;
+        var automation = AutomationClient();
+        var element = automation.ElementFromHandle(child);
+        if (element == null || element.CurrentControlType != ControlType.Button.Id) return false;
+        CheckAncestry(target, element);
+        var invoke = element.GetCurrentPattern(InvokePattern.Pattern.Id) as UIA.IUIAutomationInvokePattern;
+        if (invoke == null) throw new Failure("unsupported", "Button cannot be invoked. Inspect the control tree.");
+        var rect = element.CurrentBoundingRectangle;
+        target.Check();
+        frame.Check(target);
+        if (element.CurrentNativeWindowHandle != child || !InTarget(target, child) ||
+            !IsWindowEnabled(child) || !IsWindowEnabled(target.Hwnd) || !IsWindowVisible(child) ||
+            element.CurrentIsEnabled == 0 || element.CurrentIsPassword != 0 ||
+            point.X < rect.left || point.X >= rect.right || point.Y < rect.top || point.Y >= rect.bottom)
+            throw StaleFrame();
+        frame = null;
+        invoke.Invoke();
+        return true;
+    }
+
     private static void AccessibleAction(Target target, string method, Params p)
     {
         IntPtr before = GetForegroundWindow();
@@ -150,6 +177,14 @@ internal static partial class Program
                 throw new Failure("read_only", "Element is read-only.");
         }
 
+        if (Granted(p,"continuousActivity"))
+        {
+            var rect = element.CurrentBoundingRectangle;
+            if (rect.right > rect.left && rect.bottom > rect.top)
+                Indicator.Show(target.Hwnd, System.Drawing.Rectangle.Empty,
+                    new System.Drawing.Point(rect.left+(rect.right-rect.left)/2,rect.top+(rect.bottom-rect.top)/2));
+        }
+
         // Pattern discovery may block while a provider replaces or moves a control.
         CheckAncestry(target, element);
         if (!IsWindowEnabled(target.Hwnd) || element.CurrentIsEnabled == 0)
@@ -165,6 +200,7 @@ internal static partial class Program
             case "toggle": ((UIA.IUIAutomationTogglePattern)action).Toggle(); break;
             case "select": ((UIA.IUIAutomationSelectionItemPattern)action).Select(); break;
         }
+        if (Granted(p,"continuousActivity")) Indicator.Click();
         // A provider may activate its own window. Never try to steal focus back.
         if (before != target.Hwnd && GetForegroundWindow() == target.Hwnd)
             throw new Failure("foreground_changed", "Target became active. Action may have completed. Stop and inspect.");

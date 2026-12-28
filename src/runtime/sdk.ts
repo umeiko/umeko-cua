@@ -32,15 +32,20 @@ export const installSdk = String.raw`
   }
 
   function pixelTools(send,state,name) {
-    async function observe(method) {
+    async function observe(method, params) {
       state.frame = state.labels = undefined;
-      const result = await send(method);
+      const result = await send(method, params);
       state.frame = result.frameId;
       if (method === "readScreen") state.labels = result.labels;
       return result;
     }
 
-    const screenshot = () => observe("screenshot");
+    const screenshot = options => {
+      if (options === undefined) return observe("screenshot");
+      if (!uia || name !== "win") throw new Error("Window region capture requires Windows");
+      const region = options?.region ?? options;
+      return observe("screenshot", {region});
+    };
     const readScreen = () => observe("readScreen");
 
     function clickText(text) {
@@ -55,7 +60,7 @@ export const installSdk = String.raw`
       if (!state.frame) throw new Error("Take " + name + ".screenshot() or " + name + ".readScreen() before using coordinates");
       if (!Array.isArray(point) && point && typeof point === "object") point = [point.x, point.y];
       if (!Array.isArray(point) || point.length !== 2 || !point.every(Number.isInteger))
-        throw new TypeError("Expected [x, y] in integer " + (name === "win" ? "window" : "display") + " image pixels, not fractions or desktop coordinates");
+        throw new TypeError("Use win.invoke(id) for a control ID. Expected [x, y] in integer " + (name === "win" ? "window" : "display") + " image pixels, not fractions or desktop coordinates");
       const frameId = state.frame;
       state.labels = undefined;
       return send(method, { x: point[0], y: point[1], frameId, delta });
@@ -64,7 +69,17 @@ export const installSdk = String.raw`
     return {
       ...(vision ? { readScreen, clickText } : {}),
       screenshot, getScreenshot: screenshot,
-      click: point => pointer("click", point),
+      click: async (point, options) => {
+        const result = await pointer("click", point);
+        if (options?.thenCapture !== true && point?.thenCapture !== true) return result;
+        // The input has already been dispatched. Never encourage replay on a failed capture.
+        try {
+          await call("wait", {ms:180});
+          return await screenshot();
+        } catch (e) {
+          throw new Error("Click dispatched. Inspect again, do not click again. " + e.message);
+        }
+      },
       scroll: (point, delta) => pointer("scroll", point, delta)
     };
   }
@@ -168,7 +183,7 @@ export const installSdk = String.raw`
         next.set(item.id, state);
         return windowHandle(appId, item, state);
       });
-      if (mac) {
+      if (mac || uia) {
         observed.delete(appId);
         if (observed.size >= 16) observed.delete(observed.keys().next().value);
         observed.set(appId, next);
