@@ -16,6 +16,7 @@ internal static partial class Program
         internal Rect CaretRect;
     }
     [DllImport("user32")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThread info);
+    [DllImport("user32")] private static extern bool IsChild(IntPtr parent, IntPtr child);
     [DllImport("user32")] private static extern bool ClientToScreen(IntPtr hwnd, ref Point p);
     [DllImport("user32")] private static extern bool ScreenToClient(IntPtr hwnd, ref Point p);
     [DllImport("user32")] private static extern bool PhysicalToLogicalPointForPerMonitorDPI(IntPtr hwnd, ref Point p);
@@ -23,21 +24,16 @@ internal static partial class Program
     [DllImport("user32", CharSet = CharSet.Unicode)] private static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32", CharSet = CharSet.Unicode)] private static extern uint MapVirtualKey(uint code, uint mapping);
 
+    // WebView2, Chromium and other embedded controls can own child HWNDs in
+    // another process. Descend by HWND, never by the host process ID.
     private static bool InTarget(Target target, IntPtr hwnd)
     {
-        uint pid;
-        return hwnd != IntPtr.Zero && GetAncestor(hwnd, 2) == target.Hwnd &&
-            GetWindowThreadProcessId(hwnd, out pid) != 0 && pid == target.Pid;
+        return hwnd != IntPtr.Zero && GetAncestor(hwnd, 2) == target.Hwnd;
     }
 
-    private static void Post(Target target, IntPtr child, uint msg, int key, int data)
+    private static void Post(IntPtr child, uint msg, int key, int data)
     {
-        if (!IsWindowEnabled(target.Hwnd)) throw Blocked();
-        CheckRelationship(target);
-        if (!InTarget(target,child) || !IsWindowVisible(child)) throw Stale();
-        if (!IsWindowEnabled(child)) throw new Failure("disabled","The selected control is disabled.");
-        // Even a partially delivered sequence can change the window's contents.
-        frame = null;
+        Indicator.Check();
         if (!PostMessage(child, msg, new IntPtr(key), new IntPtr(data)))
             throw new Failure("dispatch_failed", "The application did not accept the message.");
     }
@@ -52,93 +48,111 @@ internal static partial class Program
     private static IntPtr WindowChildAt(Target target, Point screen)
     {
         IntPtr child = target.Hwnd;
-        // Hit-test only descendants, without consulting the desktop's z-order.
         for (int depth = 0; depth < 32; depth++)
         {
             Point local = screen;
-            if (!ScreenToClient(child, ref local)) throw Stale();
-            var next = ChildWindowFromPointEx(child, local, 1 | 4); // skip invisible or transparent
-            if (next == child) break;
-            if (next == IntPtr.Zero || !InTarget(target, next) || depth == 31)
-                throw new Failure("unsupported", "Cannot resolve a child within this client.");
+            if (!ScreenToClient(child, ref local)) break;
+            IntPtr next = ChildWindowFromPointEx(child, local, 1 | 4);
+            if (next == child || next == IntPtr.Zero) break;
             child = next;
         }
         return child;
     }
 
+    // Keep just the transform on the stable window binding. A screenshot
+    // can be reused across inputs and other windows' observations.
+    private sealed class ClientSpace
+    {
+        internal string Id;
+        internal int X, Y, Scale;
+    }
+
+    private static Point ClientPoint(ClientSpace space, Params p)
+    {
+        int x = Number(p,"x"), y = Number(p,"y");
+        object token;
+        if (space != null && p.TryGetValue("frameId",out token) && space.Id.Equals(token))
+            return new Point { X=space.X+x/space.Scale, Y=space.Y+y/space.Scale };
+        return new Point { X=x, Y=y };
+    }
+
+    private static bool ForegroundInput(Target target, Params p)
+    {
+        return Granted(p,"screenControl") && Granted(p,"continuousActivity") &&
+            GetForegroundWindow() == target.Hwnd;
+    }
+
+    // WebView2 may retain DOM focus inside an iframe while its host owns
+    // keyboard focus. Notify its renderer without activating the host.
+    private static bool IsChromiumWidget(IntPtr hwnd)
+    {
+        var name = new System.Text.StringBuilder(128);
+        return GetClassName(hwnd,name,name.Capacity) != 0 &&
+            name.ToString().StartsWith("Chrome_WidgetWin_", StringComparison.Ordinal);
+    }
+
     private static Params Mouse(Target target, string method, Params p)
     {
-        if (frame == null || Read(p, "frameId") != frame.Id) throw StaleFrame();
-        frame.Check(target);
-        int x = Number(p,"x"), y = Number(p,"y");
-        int scale = frame.Scale;
-        if (x < 0 || y < 0 || x >= frame.Region.Width * scale || y >= frame.Region.Height * scale)
-            throw new Failure("invalid_params", "Point lies outside the captured client.");
-        var localPoint = new Point { X = x / scale + frame.Region.X, Y = y / scale + frame.Region.Y };
-        var screen = localPoint;
-        var child = target.Hwnd;
-        if (!ClientToScreen(child, ref screen)) throw Stale();
-        var original = screen;
-        var sample = new System.Drawing.Rectangle(screen.X-x/scale,screen.Y-y/scale,frame.Region.Width,frame.Region.Height);
-        var snap = method == "click" ? HitTarget.Find(target,original,sample) : null;
-        if (snap != null) screen = snap.Point;
+        var screen = ClientPoint((target.RedirectedFrom ?? target).Space,p);
+        if (!ClientToScreen(target.Hwnd, ref screen)) throw Stale();
+        bool scroll = method == "scroll";
         var result = new Params { {"dispatched",true} };
-        if (method == "click")
+        if (!scroll)
         {
-            result["snapped"] = snap != null;
-            result["x"] = snap == null ? x : (screen.X-sample.X)*scale + scale/2;
-            result["y"] = snap == null ? y : (screen.Y-sample.Y)*scale + scale/2;
+            result["snapped"] = false;
+            result["verification"] = "unknown";
+            result["x"] = Number(p,"x");
+            result["y"] = Number(p,"y");
         }
         if (Granted(p,"continuousActivity"))
             Indicator.Show(target.Hwnd,System.Drawing.Rectangle.Empty,new System.Drawing.Point(screen.X,screen.Y));
-        if (snap != null)
+        if (ForegroundInput(target,p))
         {
-            target.Check();
-            frame.Check(target);
-            CheckClientPatch(target,original,screen,sample);
-            snap.Check(target,original,sample);
-        }
-        if (Granted(p,"continuousActivity") || snap != null)
-        {
-            var check = localPoint;
-            if (!ClientToScreen(child,ref check) || check.X != original.X || check.Y != original.Y) throw StaleFrame();
-        }
-        child = WindowChildAt(target,screen);
-        if (snap != null && (WindowFromPoint(screen) != child || !InTarget(target,WindowFromPoint(original))))
-            throw StaleFrame();
-        if (method == "click" && InvokeFormsButton(target, child, screen))
-        {
-            if (Granted(p,"continuousActivity")) Indicator.Click();
+            SendPointer(screen,scroll,p);
             return result;
         }
+        // A covered window is deliberately targeted in the background.
+        // Do not move the system cursor or click the covering window.
+        var child = WindowChildAt(target,screen);
         var origin = new Point();
-        if (!ClientToScreen(child, ref origin) || !PhysicalToLogicalPointForPerMonitorDPI(child, ref screen) ||
-            !PhysicalToLogicalPointForPerMonitorDPI(child, ref origin)) throw StaleFrame();
-        target.Check();
-        frame.Check(target);
-        if (method == "scroll")
+        if (!ClientToScreen(child, ref origin)) throw Stale();
+        PhysicalToLogicalPointForPerMonitorDPI(child, ref screen);
+        PhysicalToLogicalPointForPerMonitorDPI(child, ref origin);
+        if (scroll)
         {
-            int delta = Number(p, "delta");
-            if (delta == 0 || delta < short.MinValue || delta > short.MaxValue)
-                throw new Failure("invalid_params", "Expected a non-zero signed 16-bit wheel delta.");
-            Post(target, child, 0x020A, delta << 16, Pack(screen)); // WM_MOUSEWHEEL
+            Post(child, 0x020A, Number(p,"delta") << 16, Pack(screen));
         }
         else
         {
-            int lParam = Pack(new Point { X = screen.X - origin.X, Y = screen.Y - origin.Y });
-            Post(target, child, 0x0201, 1, lParam); // WM_LBUTTONDOWN / UP
-            Post(target, child, 0x0202, 0, lParam);
+            target.LastChild = child;
+            var name = new System.Text.StringBuilder(128);
+            // WinForms tests the physical cursor position on WM_LBUTTONUP.
+            // BM_CLICK targets the button even when the window is covered.
+            if (GetClassName(child,name,name.Capacity) != 0 &&
+                name.ToString().StartsWith("WindowsForms10.BUTTON.",StringComparison.OrdinalIgnoreCase))
+                Post(child,0x00F5,0,0);
+            else
+            {
+                int pos = Pack(new Point { X=screen.X-origin.X, Y=screen.Y-origin.Y });
+                if (IsChromiumWidget(child))
+                {
+                    Post(child, 0x0007, 0, 0);
+                    Post(child, 0x0200, 0, pos);
+                }
+                Post(child, 0x0201, 1, pos);
+                Post(child, 0x0202, 0, pos);
+            }
+            if (Granted(p,"continuousActivity")) Indicator.Click();
         }
-        if (method == "click" && Granted(p,"continuousActivity")) Indicator.Click();
         return result;
     }
 
-    private static IntPtr Focus(Target target)
+    private static IntPtr KeyRecipient(Target target, IntPtr focus)
     {
-        var info = new GuiThread { Size = Marshal.SizeOf(typeof(GuiThread)) };
-        if (!GetGUIThreadInfo(target.Thread, ref info) || !InTarget(target, info.Focus))
-            throw new Failure("no_focus", "The application has no focused control in this window.");
-        return info.Focus;
+        // Browser hosts can keep focus on the shell even after their
+        // renderer has received the mouse messages.
+        if (InTarget(target, focus) && !IsChild(focus, target.LastChild)) return focus;
+        return InTarget(target,target.LastChild) ? target.LastChild : target.Hwnd;
     }
 
     private static readonly Dictionary<string, int> keys = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) {
@@ -149,35 +163,63 @@ internal static partial class Program
 
     private static void Keyboard(Target target, string method, Params p)
     {
-        if (method == "typeText")
+        if (ForegroundInput(target,p))
         {
-            string text = Read(p, "text");
-            if (text.Length > 4096) throw new Failure("invalid_params", "Text exceeds 4096 UTF-16 units.");
-            var child = Focus(target);
-            foreach (char c in text)
-            {
-                if (Focus(target) != child) throw new Failure("focus_changed", "Text entry stopped after a focus change.");
-                Post(target, child, 0x0102, c, 1); // WM_CHAR, UTF-16
-            }
+            DesktopKeys(p,method=="typeText");
             return;
         }
-        object modifiers;
-        if (p.TryGetValue("modifiers", out modifiers) && (!(modifiers is IList) || ((IList)modifiers).Count > 0))
-            throw new Failure("unsupported", "Modifier chords require keyboard state and are unavailable in background mode. No input sent. " +
-                "Use win.setValue(id,text) for an edit, or with desktop consent verify the foreground via screen.screenshot() before screen.pressKey('l',['Control']).");
-        string key = Read(p, "key");
-        int vk;
-        if (!keys.TryGetValue(key, out vk))
+        var info = new GuiThread { Size = Marshal.SizeOf(typeof(GuiThread)) };
+        var child = KeyRecipient(target, GetGUIThreadInfo(target.Thread, ref info) ? info.Focus : IntPtr.Zero);
+        if (IsChromiumWidget(child)) Post(child, 0x0007, 0, 0);
+        if (method == "typeText")
         {
-            char ch = char.ToUpperInvariant(key[0]);
-            if (key.Length != 1 || !(ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9'))
-                throw new Failure("unsupported", "Key is not supported in background mode.");
-            vk = ch;
+            foreach (char c in Read(p,"text")) Post(child, 0x0102, c, 1);
+            return;
         }
-        var focused = Focus(target);
+        var modifiers = Modifiers(p);
+        var key = VirtualKey(p);
+        foreach (int code in modifiers) PostKey(child,code,false);
+        PostKey(child,key,false);
+        PostKey(child,key,true);
+        modifiers.Reverse();
+        foreach (int code in modifiers) PostKey(child,code,true);
+    }
+
+    private static void PostKey(IntPtr child, int vk, bool up)
+    {
         int data = 1 | ((int)MapVirtualKey((uint)vk, 0) << 16);
         if (vk >= 33 && vk <= 46) data |= 1 << 24;
-        Post(target, focused, 0x0100, vk, data); // WM_KEYDOWN / UP
-        Post(target, focused, 0x0101, vk, data | unchecked((int)0xC0000000));
+        if (up) data |= unchecked((int)0xC0000000);
+        Post(child,up ? 0x0101u : 0x0100u,vk,data);
+    }
+
+    private static int VirtualKey(Params p)
+    {
+        string name = Read(p,"key").ToUpperInvariant();
+        int vk;
+        if (keys.TryGetValue(name,out vk)) return vk;
+        if (name.Length == 1 && ((name[0] >= 'A' && name[0] <= 'Z') || (name[0] >= '0' && name[0] <= '9')))
+            return name[0];
+        int function;
+        if (name.StartsWith("F") && int.TryParse(name.Substring(1),out function) && function >= 1 && function <= 24)
+            return 111 + function;
+        throw new Failure("invalid_params","Unknown key.");
+    }
+
+    private static List<int> Modifiers(Params p)
+    {
+        var result = new List<int>();
+        object raw;
+        if (!p.TryGetValue("modifiers",out raw)) return result;
+        if (!(raw is IList)) throw new Failure("invalid_params","Invalid modifiers.");
+        foreach (string item in (IList)raw)
+        {
+            string name = item.ToLowerInvariant();
+            int code = name == "control" || name == "ctrl" ? 17 : name == "shift" ? 16 : name == "alt" ? 18 :
+                name == "win" || name == "meta" ? 91 : 0;
+            if (code == 0) throw new Failure("invalid_params","Unknown modifier.");
+            if (!result.Contains(code)) result.Add(code);
+        }
+        return result;
     }
 }

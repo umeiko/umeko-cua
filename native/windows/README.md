@@ -3,7 +3,7 @@
 Requires an interactive Windows x64 desktop with per-monitor DPI v2 support
 (Windows 10 1703+) and the .NET Framework compiler, UI Automation assemblies and .NET Framework 4.8 SDK (x64 TlbImp). Only the build needs the SDK.
 With local display consent, openApp matches registered AppsFolder names. It invokes the registered item's Open action and checks the identity of the foreground window. It never types into Search or uses a command string. A background launch can remain unconfirmed. Check the returned status before further input.
-Clicks just outside a single eligible control may be corrected by up to five physical pixels to the edge plus a two-pixel inset. The helper rechecks ownership, pixels and accessibility at the destination. Taskbar and scroll coordinates are unchanged.
+Coordinates go to the specified pixel. There is no nearest-control snapping or screenshot requirement.
 
 Run these commands in PowerShell from this directory.
 
@@ -35,28 +35,31 @@ the helper and its tokens. Avoid replaying actions with uncertain results.
   and descendants. No field values are requested. App-provided labels, window
   titles and screenshots may still contain sensitive material.
 - screenshot asks the selected window to render its client via PrintWindow.
-  GPU or protected surfaces may be blank. This window method never falls back to desktop capture. Limits are 12 megapixels and 15 MiB of encoded PNG data. For click
-  or scroll pass frameId and physical client pixel x and y. A positive wheel
-  delta of 120 scrolls up one notch. Capture again after each action. A frame
-  checks target, size and DPI, but application content can change meanwhile.
-- typeText and pressKey require a focused control in the selected window.
-  Posted messages can be ignored by the application. A covered button may
-  reject clicks even if UIA invoke works. Verify resulting state after actions.
-  Window-directed messages do not synthesize modifier chords or move the pointer. A target may
-  itself change focus while processing requests.
+  GPU or protected surfaces may be blank. This window method never falls back to desktop capture. Limits are 12 megapixels and 15 MiB of encoded PNG data.
+- Window click and scroll accept physical client pixels. An optional matching
+  frameId maps cropped or zoomed image pixels instead. The transform survives
+  repeated input. Missing or obsolete IDs use raw coordinates. A positive
+  wheel delta of 120 scrolls up one notch.
+- With desktop control, a foreground window receives native mouse and keyboard
+  input. Background windows receive targeted messages, including child HWNDs
+  hosted by other processes. Keys go to the focused child, the last clicked
+  child, or the window. Applications can ignore posted messages or modifier
+  chords. Dispatch receipts do not guarantee an effect.
 
 ## Desktop display control
 
-On Windows, `inspect(await win.readScreen())` pairs a numbered image with the current window’s accessible controls. A blocked owner can show its own active modal dialog. Use `await win.click(3)` for a number or `await win.click(id)` for a control ID from the latest tree. For detail, `inspect(await win.zoom({x:40,y:50,width:240,height:160},2))` captures a new region. Use its own pixel coordinates. Refresh after input. A receipt reports observed changes. Check the resulting state before any retry.
+On Windows, `inspect(await win.readScreen())` pairs a numbered image with the current window’s accessible controls. A blocked owner can show its own active modal dialog. Use `await win.click(3)` for a number or `await win.click(id)` for a control ID from the latest tree. For detail, `inspect(await win.zoom({x:40,y:50,width:240,height:160},2))` captures a new region. Use its own pixel coordinates. Refresh when you need new labels. A receipt reports observed changes. Check the resulting state before any retry.
 
 With a local Desktop display grant, `win.focus()` requests foreground activation.
 The separate display interface uses physical monitor bounds and scales the preview
-to at most 1024 pixels on its longest edge. Each observation authorizes one
-input for up to 60 seconds. Pointer dispatch checks the visible application,
-foreground and target patch before sending absolute virtual-desktop coordinates.
-Keyboard dispatch requires a non-password focused control on the selected display.
-It supports Unicode and Ctrl, Shift and Alt chords. The indicator runs on a
-dedicated STA so Stop stays responsive between requests. MCP has no display grant.
+to at most 1024 pixels on its longest edge. Without a screenshot, coordinates are physical
+pixels relative to that display. When using a screenshot, use its pixel
+coordinates or pass a point with raw:true for physical pixels. Screenshots
+are optional even for the first input. Screen clicks and scrolling use
+SendInput on the virtual desktop. Unicode and key chords go to the current
+system focus. Neither path checks the foreground, pixels or UIA before input.
+The indicator runs on a dedicated STA so Stop stays responsive between requests.
+MCP has no display grant.
 
 ## Integration checks and recovery
 
@@ -117,7 +120,7 @@ inspect((await win.find({role:"ListItem", name:"Second item"})).selected)
 `win.toggle(id)` advances one state, which can include `indeterminate`.
 `win.select(id)` selects one item exclusively, including in a multiselect list.
 Omitted states mean unknown. Do not infer false. All-black clients return
-`capture_blank` and invalidate the old frame, including genuinely black
+`capture_blank` even for genuinely black
 content. This check cannot detect every partial, stale or protected image.
 
 After building the host and helper, run these probes separately on an idle
@@ -155,8 +158,6 @@ effect. This check cannot prevent provider behavior, cover asynchronously
 opened dialogs or detect activation that ended before the call returned.
 The helper never attempts to restore focus.
 
-The local native probe passed the covered-color check, rejected a controlled
-black client and stale coordinates, and confirmed wheel delivery. The button
-received the posted mouse-up but did not raise Click on this desktop. The
-strict posted-click assertion remains in place. No focus or cursor workaround
-was used. Prefer UIA invoke for this control.
+Run tests/coordinates.ps1 with -Helper pointing to the built executable to
+check raw and scaled coordinate mapping and message delivery to a separate
+process using an offscreen fixture. This test never moves the system cursor.

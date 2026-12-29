@@ -20,6 +20,17 @@ internal static partial class Program
             "Window disabled or its dialog changed. Inspect win.readScreen() or win.tree() for the current dialog. Do not retry an old click.");
     }
 
+    // Windows chooses an enabled popup for a disabled owner. Sending a
+    // coordinate or key does not depend on a prior dialog observation.
+    private static Target MessageTarget(Target owner)
+    {
+        if (IsWindowEnabled(owner.Hwnd)) return owner;
+        var popup = Identify(GetWindow(owner.Hwnd, GW_ENABLEDPOPUP));
+        if (popup == null || popup.Hwnd == owner.Hwnd) return owner;
+        popup.RedirectedFrom = owner;
+        return popup;
+    }
+
     // Resolve an owned, enabled dialog only when observing a disabled owner.
     // Never use a title, a guessed foreground window, or a caller-supplied HWND.
     // The unlisted Target preserves the logical owner separately so observing a
@@ -49,13 +60,13 @@ internal static partial class Program
             GetWindow(popup.Hwnd, GW_OWNER) != owner.Hwnd) throw Blocked();
     }
 
-    private static Target InputTarget(Target requested, Target observed, bool coordinates)
+    private static Target InputTarget(Target requested, Target observed)
     {
         if (observed == null || (observed.RedirectedFrom ?? observed) != requested)
-            throw coordinates ? StaleFrame() : StaleSnapshot();
+            throw StaleSnapshot();
         if (!IsWindowEnabled(observed.Hwnd))
         {
-            if (coordinates) frame = null; else snapshot = null;
+            snapshot = null;
             throw Blocked();
         }
         observed.Check();

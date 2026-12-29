@@ -53,9 +53,10 @@ internal static partial class Program
             return DisplayCommand(method,p);
         if (method == "listApps") return Enumerate(null);
         if (method == "getWindows") return Enumerate(Read(p, "appId"));
-        Target requested = Resolve(Read(p, "appId"), Read(p, "windowId"));
         bool observe = method == "tree" || method == "screenshot" || method == "readScreen";
         bool coordinate = method == "click" || method == "scroll";
+        bool input = coordinate || method == "typeText" || method == "pressKey";
+        Target requested = Resolve(Read(p, "appId"), Read(p, "windowId"), input);
         bool element = method == "clickElement" || method == "invoke" || method == "choose" ||
             method == "setValue" || method == "toggle" || method == "select";
         // Reading the tree is not input. Retain the numbered observation on
@@ -63,14 +64,14 @@ internal static partial class Program
         if (method == "clickElement" && frame != null && frame.NumberedControls != null &&
             frame.NumberedControls.Id == Read(p,"snapshotId"))
         {
-            InputTarget(requested,frame.Owner,false);
+            InputTarget(requested,frame.Owner);
             frame.Check(frame.Owner);
             snapshot = frame.NumberedControls;
         }
         Target target = requested;
         if (observe) target = ObservationTarget(requested);
-        else if (coordinate) target = InputTarget(requested, frame == null ? null : frame.Owner, true);
-        else if (element) target = InputTarget(requested, snapshot == null ? null : snapshot.Owner, false);
+        else if (input) target = MessageTarget(requested);
+        else if (element) target = InputTarget(requested, snapshot == null ? null : snapshot.Owner);
         else if (!IsWindowEnabled(requested.Hwnd)) throw Blocked();
         if (method == "focus")
         {
@@ -84,15 +85,11 @@ internal static partial class Program
         if (observe)
         {
             var result = method == "tree" ? Tree(target) : method == "readScreen" ? ReadScreen(target,p) : Screenshot(target,p);
+            if (method != "tree")
+                requested.Space = new ClientSpace { Id=frame.Id, X=frame.Region.X, Y=frame.Region.Y, Scale=frame.Scale };
             return DescribeTarget(target,result);
         }
-        ForgetDisplay();
-        if (coordinate)
-        {
-            var probe = method == "click" ? new ClickProbe(target) : null;
-            var result = Mouse(target,method,p);
-            return probe == null ? result : probe.Finish(result);
-        }
+        if (coordinate) return Mouse(target,method,p);
         if (element)
         {
             var probe = method == "clickElement" || method == "invoke" ? new ClickProbe(target,p) : null;

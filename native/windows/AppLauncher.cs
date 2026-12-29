@@ -121,7 +121,6 @@ internal static partial class Program
                 return AppResult(initial,name,"already_active");
             }
             if (!launch) return NotLaunched("not_active","Not the foreground app.");
-            ForgetDisplay();
             frame = null;
             Indicator.Show(IntPtr.Zero,Screen.FromHandle(catalogFront).Bounds,null);
             Indicator.Check();

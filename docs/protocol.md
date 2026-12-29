@@ -38,25 +38,31 @@
 | setValue | 同 invoke，增加字符串 value | {dispatched:true} |
 | readScreen (macOS 14+) | appId, windowId | {frameId, width, height, active, labels: [{text, point: [x, y]}]} |
 | screenshot | appId, windowId | {frameId, width, height, mimeType, data, active?} |
-| click | appId, windowId, frameId, x, y | {dispatched:true} |
+| click | appId, windowId, frameId?, x, y | {dispatched:true} |
 | scroll | 同 click，增加有符号整数 delta | {dispatched:true} |
 | typeText | appId, windowId, text | {dispatched:true} |
 | pressKey | appId, windowId, key, modifiers? | {dispatched:true} |
-| listDisplays | — | [{id, name, primary, width, height}] |
+| listDisplays | — | [{id, name, primary, width, height, pixelWidth?, pixelHeight?}] |
 | displayReadScreen (macOS 14+) | displayId | {displayId, frameId, width, height, labels: [{text, point: [x, y]}]} |
 | displayScreenshot | displayId | {displayId, frameId, width, height, mimeType, data} |
-| displayClick | displayId, frameId, x, y | {dispatched:true} |
-| displayScroll | displayId, frameId, x, y, delta | {dispatched:true} |
-| displayTypeText (Windows / X11) | displayId, frameId, text | {dispatched:true} |
-| displayPressKey (Windows / X11) | displayId, frameId, key, modifiers? | {dispatched:true} |
+| displayClick | displayId, frameId?, x, y | {dispatched:true} |
+| displayScroll | displayId, frameId?, x, y, delta | {dispatched:true} |
+| displayTypeText (Windows / X11) | displayId, frameId?, text | {dispatched:true} |
+| displayPressKey (Windows / X11) | displayId, frameId?, key, modifiers? | {dispatched:true} |
 
-用 `inspect(await cua.listDisplays())` 查看显示器。SDK 返回的 `screenshotSize` 是该显示器截图的像素尺寸，查询尺寸无需截屏。用 `let screen = await cua.getDisplay(id)` 选择其一，省略 ID 选择主屏。先 `inspect(await screen.screenshot())`，再按该次返回的像素坐标调用 `await screen.click([x,y])` 或 `await screen.scroll([x,y],-400)`。macOS 14+ 上用 `inspect(await screen.readScreen())` 读屏后也可 `await screen.clickText("唯一标签")`。所有显示器共用最新一次整屏观察，有效期 60 秒。每次操作后重新观察。
+用 `inspect(await cua.listDisplays())` 查看显示器，`screenshotSize` 是该显示器整屏截图的像素尺寸，Windows 还返回物理尺寸 `pixelWidth` 和 `pixelHeight`。用 `let screen = await cua.getDisplay(id)` 选择其一，省略 ID 选择主屏。`await screen.click([x,y])` 点击指定位置，`await screen.scroll([x,y],-400)` 向下滚动。macOS 14+ 上用 `inspect(await screen.readScreen())` 读屏后也可 `await screen.clickText("唯一标签")`。
 
-Windows 和原生 X11 使用最长边不超过 1024 像素的整屏 PNG。点击和滚动会移动系统指针，文字和快捷键需要所选屏上的前台焦点。使用 `screen.typeText(text)` 或 `screen.pressKey("a", ["Control"])`。切换焦点、超时和结束本轮都会使整屏帧失效。单窗口点击仍使用定向投递。
+表中 `frameId?` 仅在 Windows 可省略。Windows 窗口和整屏输入无需截图。点坐标缺省为窗口客户区或所选显示器左上角起算的物理像素。传入相应窗口或显示器的最近 `frameId` 时，原生层套用该图的裁剪与缩放映射。SDK 会自动保留并重复使用各目标的最近映射。调用 `endActivity` 后清除整屏映射，窗口映射保留至下次捕获或窗口绑定失效。点击或滚动传 `{x,y,raw:true}` 时，SDK 只为本次操作省略 `frameId`。键盘输入无需映射。宿主仅在本轮已获整屏授权时给窗口输入附加 `screenControl:true`，此时前台窗口使用系统输入。其余窗口输入用定向消息。控件树与编号操作仍需有效的 `snapshotId`。
+
+Windows 和原生 X11 使用最长边不超过 1024 像素的整屏 PNG。整屏点击和滚动会移动系统指针，文字和快捷键发送到当前焦点。使用 `screen.typeText(text)` 或 `screen.pressKey("a", ["Control"])`。macOS 和 X11 整屏输入要求最近一次整屏观察，输入后需要重新观察。
 
 macOS 整屏输入只支持可核验的可见应用窗口。引擎核对窗口层级、进程、前台状态、目标区域像素和系统辅助功能命中结果。可访问的后台按钮支持 AXPress。滚动与自绘控件点击要求目标窗口在前台，需要时执行 `await win.focus()` 并重新观察。系统界面、受保护输入、被遮挡或无法核验的目标都不可操作。
 
-原生响应直接使用 result 或 error，沿用请求的数字 id。窗口标识、快照标识、元素标识全部视为不可解析字符串。Windows 和 Linux X11 输入坐标基于最近一张该窗口客户区截图的物理像素。macOS 14 及以上版本的单窗口截图包含窗口边框，启用连续操作时按比例缩至最长边不超过 1024 像素。readScreen 返回同一尺寸下的坐标，click 和 scroll 均使用该尺寸。辅助功能窗口和进程未变时，重新枚举保留窗口 ID。滚动增量为非零整数，负值向下。点击优先 AXPress。已获桌面会话授权时，针对已核验窗口的点击或滚动可以将其置前并复查命中位置，键盘输入只发送到已经获得焦点的窗口。未获桌面会话授权时，进程输入保留单次确认。宿主在发出任一输入操作前使该窗口的树和截图同时失效。重复使用会收到 stale_snapshot 或 stale_frame。重新枚举窗口时也会清除观察记录。若助手未确认 dispatched 为 true，宿主返回 uncertain。操作后重新读取树、截图或窗口标题来核对预期变化。只可重复观察，不要自动重放操作。原生层不得回退为全桌面截图、全局键鼠事件或激活未获授权的窗口。不支持的操作显式返回 `unsupported`。
+原生响应直接使用 result 或 error，沿用请求的数字 id。窗口标识、快照标识、元素标识全部视为不可解析字符串。窗口输入使控件树失效，重复使用旧 ID 会收到 `stale_snapshot`。X11 和 macOS 的窗口指针操作要求最近的截图或读屏，输入后继续使用旧帧将收到 `stale_frame`。X11 窗口坐标基于客户区截图的物理像素。
+
+macOS 14 及以上版本的单窗口截图包含窗口边框，启用连续操作时按比例缩至最长边不超过 1024 像素。readScreen 返回同一尺寸下的坐标，click 和 scroll 均使用该尺寸。辅助功能窗口和进程未变时，重新枚举保留窗口 ID。滚动增量为非零整数，负值向下。点击优先 AXPress。已获桌面会话授权时，针对已核验窗口的点击或滚动可以将其置前并复查命中位置，键盘输入只发送到已经获得焦点的窗口。未获桌面会话授权时，进程输入保留单次确认。
+
+若助手未确认 dispatched 为 true，宿主返回 uncertain。操作后重新读取树、截图或窗口标题来核对预期变化。不要自动重放操作。未获整屏授权时原生层不得回退为全桌面截图、全局键鼠事件或激活未获授权的窗口。不支持的操作显式返回 `unsupported`。
 
 ```json
 {"id":1,"method":"listApps","params":{}}

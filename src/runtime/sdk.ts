@@ -104,12 +104,12 @@ export const installSdk = String.raw`
     }
 
     function pointer(method, point, delta) {
-      if (!state.frame) throw new Error("Take " + name + ".screenshot()" +
+      if (!uia && !state.frame) throw new Error("Take " + name + ".screenshot()" +
         (controls || vision ? " or " + name + ".readScreen()" : "") + " before using coordinates");
+      const frameId = uia && point?.raw === true ? undefined : state.frame;
       if (!Array.isArray(point) && point && typeof point === "object") point = [point.x, point.y];
       if (!Array.isArray(point) || point.length !== 2 || !point.every(Number.isInteger))
-        throw new TypeError("Expected [x, y] in integer " + (name === "win" ? "window" : "display") + " image pixels, not fractions or desktop coordinates");
-      const frameId = state.frame;
+        throw new TypeError("Expected [x, y] in integer " + (name === "win" ? "window" : "display") + " pixels, not fractions or desktop coordinates");
       state.labels = undefined;
       return send(method, { x: point[0], y: point[1], frameId, delta });
     }
@@ -142,6 +142,21 @@ export const installSdk = String.raw`
       },
       scroll: (point, delta) => pointer("scroll", point, delta)
     };
+  }
+
+  function keyArgs(key, modifiers) {
+    if (uia && typeof key === "string") {
+      const chord = key.split("+");
+      if (!modifiers?.length && chord.length>1 && chord.every(Boolean)) {
+        key = chord.pop();
+        modifiers = chord;
+      }
+      if (/^(left|right|up|down)$/i.test(key)) key = "Arrow" + key;
+      const aliases = {return:"Enter",esc:"Escape",del:"Delete",pgup:"PageUp",pgdn:"PageDown"};
+      const alias = key.toLowerCase();
+      if (Object.hasOwn(aliases,alias)) key = aliases[alias];
+    }
+    return {key,modifiers};
   }
 
   function windowHandle(appId, info, state) {
@@ -269,20 +284,7 @@ export const installSdk = String.raw`
       ...(uia ? { getZoom: pixel.zoom } : {}),
       typeText: text => send("typeText", { text }),
       ...(platform !== "linux" ? {
-        pressKey: (key, modifiers) => {
-          if (uia && typeof key === "string") {
-            const chord = key.split("+");
-            if (!modifiers?.length && chord.length>1 && chord.every(Boolean)) {
-              key = chord.pop();
-              modifiers = chord;
-            }
-            if (/^(left|right|up|down)$/i.test(key)) key = "Arrow" + key;
-            const aliases = {return:"Enter",esc:"Escape",del:"Delete",pgup:"PageUp",pgdn:"PageDown"};
-            const alias = key.toLowerCase();
-            if (Object.hasOwn(aliases,alias)) key = aliases[alias];
-          }
-          return send("pressKey", { key, modifiers });
-        }
+        pressKey: (key, modifiers) => send("pressKey", keyArgs(key, modifiers))
       } : {})
     };
   }
@@ -294,22 +296,24 @@ export const installSdk = String.raw`
   }));
   const routes = { screenshot:"displayScreenshot", readScreen:"displayReadScreen",
     click:"displayClick", scroll:"displayScroll", typeText:"displayTypeText", pressKey:"displayPressKey" };
-  let lastDisplay;
+  const displayStates = new Map();
   async function getDisplay(id) {
     const items = await listDisplays();
     const item = unique(items.filter(d => id === undefined ? d.primary : d.id === id), "display");
     const displayId = item.id;
-    if (lastDisplay?.id !== displayId) lastDisplay = {id:displayId};
+    for (const key of displayStates.keys())
+      if (!items.some(d => d.id === key)) displayStates.delete(key);
+    if (!displayStates.has(displayId)) displayStates.set(displayId,{});
     const send = (method, params) => call(routes[method],{...params,displayId});
-    const state = lastDisplay;
+    const state = displayStates.get(displayId);
     function keyInput(method, args) {
-      if (!state.frame) throw new Error("Inspect screen.screenshot() before keyboard input");
-      return send(method, {...args,frameId: state.frame});
+      if (!uia && !state.frame) throw new Error("Inspect screen.screenshot() before keyboard input");
+      return send(method, uia ? args : {...args,frameId: state.frame});
     }
     return { ...item, ...pixelTools(send,state,"screen"),
       ...(!mac ? {
         typeText: text => keyInput("typeText",{text}),
-        pressKey: (key,modifiers) => keyInput("pressKey",{key,modifiers})
+        pressKey: (key,modifiers) => keyInput("pressKey",keyArgs(key,modifiers))
       } : {})
     };
   }

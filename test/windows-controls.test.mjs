@@ -185,8 +185,9 @@ test("a stale label never dispatches against a reused number or ID", async (t) =
   assert.equal(calls.at(-1)[0], "readScreen");
   await run("await win.readScreen(); await win.click(3)");
   assert.deepEqual(calls.at(-1), click(3));
-  await assert.rejects(run("await win.click([6,7])"), { code: "stale_frame" });
-  assert.equal(calls.filter(([m]) => m.startsWith("click")).length, 1);
+  await run("await win.click([6,7])");
+  assert.deepEqual(calls.at(-1), ["click", { ...target, x: 6, y: 7, frameId: "f3" }]);
+  assert.equal(calls.filter(([m]) => m === "clickElement").length, 1);
 });
 
 test("Windows never transfers a control object between different windows", async (t) => {

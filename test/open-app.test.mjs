@@ -41,6 +41,7 @@ function setup(
           ];
         if (method === "displayScreenshot")
           return { displayId: "d", frameId: "before" };
+        if (method === "displayClick") return { dispatched: true };
         throw Error("unexpected " + method);
       },
       close() {},
@@ -74,7 +75,7 @@ test("visible app launch is a local Windows grant, with no guest access to the i
     validate("openApp", { name: "writer", id: "fake", screenControl: true }),
   );
 });
-test("short app name launches once, binds the actual window and invalidates old points", async (t) => {
+test("short app name launches once, binds the actual window and keeps the display mapping", async (t) => {
   const { run, calls } = setup(t);
   await run("let s=await cua.getDisplay(); await s.screenshot()");
   const result = await run('let opened=await cua.openApp("writer")');
@@ -93,7 +94,9 @@ test("short app name launches once, binds the actual window and invalidates old 
       id: "writer",
     },
   ]);
-  await assert.rejects(run("await s.click([25,2])"), { code: "stale_frame" });
+  await run("await s.click([25,2])");
+  assert.equal(calls.at(-1)[0], "displayClick");
+  assert.equal(calls.at(-1)[1].frameId, "before");
   assert.equal(
     (await run("inspect((await opened.getWindow()).title)")).content[0].text,
     "Untitled - Writer",

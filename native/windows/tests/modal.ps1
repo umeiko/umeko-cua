@@ -26,9 +26,9 @@ try {
     $before = Invoke-HelperRequest screenshot $owner
     [IO.File]::WriteAllText($marker,'')
     $popup = $app + @{windowId = (Find-FixtureWindow 'CUA modal').id}
-    Invoke-HelperRequest click ($owner + @{frameId=$before.frameId; x=15; y=15}) window_blocked
+    Invoke-HelperRequest click ($owner + @{frameId=$before.frameId; x=15; y=15})
     Invoke-HelperRequest clickElement ($owner + @{snapshotId=$tree.snapshotId; elementId=$box.id}) window_blocked
-    Invoke-HelperRequest pressKey ($owner + @{key='Enter'}) window_blocked
+    Invoke-HelperRequest pressKey ($owner + @{key='F7'})
     foreach ($method in @('tree','screenshot','readScreen')) {
         $view = Invoke-HelperRequest $method $owner
         if (!$view.popup -or $view.popupTitle -ne 'CUA modal') { throw "Missing dialog metadata on $method" }
@@ -37,7 +37,7 @@ try {
     if (!$dismiss) { throw 'Missing modal button' }
     $action = @{snapshotId=$view.snapshotId; elementId=$dismiss.id}
     Invoke-HelperRequest clickElement ($popup + $action) stale_snapshot
-    Invoke-HelperRequest click ($popup + @{frameId=$view.frameId; x=10; y=10}) stale_frame
+    Invoke-HelperRequest click ($popup + @{frameId=$view.frameId; x=10; y=10})
     # A model can inspect both the numbered image and the tree before choosing.
     $null = Invoke-HelperRequest tree $owner
     $done = Invoke-HelperRequest clickElement ($owner + $action)

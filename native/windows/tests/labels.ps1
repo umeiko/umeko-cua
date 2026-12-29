@@ -25,7 +25,7 @@ if ($zoom.width -ne 2*$region.width -or $zoom.height -ne 2*$region.height -or
 }
 $point = $zoom.labels[0].point
 Invoke-HelperRequest clickElement ($Window + @{snapshotId=$screen.snapshotId; elementId=$apply.id}) stale_snapshot
-Invoke-HelperRequest click ($Window + @{frameId=$zoom.frameId; x=$zoom.width; y=0}) invalid_params
+Invoke-HelperRequest click ($Window + @{frameId=$zoom.frameId; x=$zoom.width; y=0})
 Invoke-HelperRequest click ($Window + @{frameId=$zoom.frameId; x=$point[0]; y=$point[1]})
 $pending = Invoke-HelperRequest getWindows @{appId=$Window.appId} | Where-Object id -eq $Window.windowId
 if ($pending.title -notlike 'Applied 3 *') { throw 'Scaled click did not invoke Apply exactly once' }

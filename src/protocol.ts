@@ -30,7 +30,8 @@ const app = { appId: id };
 const window = { ...app, windowId: id };
 const element = { ...window, snapshotId: id, elementId: id };
 const pixel = z.number().int().min(0).max(65535);
-const point = { ...window, frameId: id, x: pixel, y: pixel };
+// On Windows a frame identifies an optional coordinate transform.
+const point = { ...window, frameId: id.optional(), x: pixel, y: pixel };
 const region = z
   .strictObject({
     x: pixel,
@@ -40,7 +41,7 @@ const region = z
   })
   .optional();
 const display = { displayId: id };
-const screenPoint = { ...display, frameId: id, x: pixel, y: pixel };
+const screenPoint = { ...display, frameId: id.optional(), x: pixel, y: pixel };
 const text = z.string().max(65536);
 export const Displays = z
   .array(
@@ -50,6 +51,8 @@ export const Displays = z
       primary: z.boolean(),
       width: pixel.positive(),
       height: pixel.positive(),
+      pixelWidth: pixel.positive().optional(),
+      pixelHeight: pixel.positive().optional(),
     }),
   )
   .max(64);
@@ -80,12 +83,12 @@ export const operations = {
   displayClick: z.strictObject(screenPoint),
   displayTypeText: z.strictObject({
     ...display,
-    frameId: id,
+    frameId: id.optional(),
     text: text.min(1).max(4096),
   }),
   displayPressKey: z.strictObject({
     ...display,
-    frameId: id,
+    frameId: id.optional(),
     key: z.string().min(1).max(64),
     modifiers: z.array(z.string().max(16)).max(4).optional(),
   }),

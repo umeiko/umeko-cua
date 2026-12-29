@@ -51,14 +51,16 @@ internal static partial class Program
         internal uint Pid, Thread;
         internal long StartTime;
         internal Target RedirectedFrom;
+        internal ClientSpace Space;
+        internal IntPtr LastChild;
 
-        internal void Check()
+        internal void Check(bool allowMinimized = false)
         {
             Target live = Identify(Hwnd, IsTaskbarClass(ClassName));
             if (live == null || live.Pid != Pid || live.Thread != Thread || live.StartTime != StartTime ||
                 live.ClassName != ClassName || live.App != App) throw Stale();
             CheckRelationship(this);
-            if (IsIconic(Hwnd)) throw new Failure("minimized", "Restore the target window first.");
+            if (!allowMinimized && IsIconic(Hwnd)) throw new Failure("minimized", "Restore the target window first.");
         }
     }
 
@@ -196,11 +198,11 @@ internal static partial class Program
         return result;
     }
 
-    private static Target Resolve(string app, string id)
+    private static Target Resolve(string app, string id, bool input)
     {
         Target target;
         if (!windows.TryGetValue(id, out target) || target.App != app) throw Stale();
-        target.Check();
+        target.Check(input);
         return target;
     }
 
@@ -224,7 +226,7 @@ internal static partial class Program
     }
 
     private static Frame frame;
-    private static Failure StaleFrame() { return new Failure("stale_frame", "Take a new screenshot before pointing."); }
+    private static Failure StaleFrame() { return new Failure("stale_frame", "The window changed during capture."); }
 
     // PrintWindow can report success without painting. Do not issue a frame
     // token for an all-black client, even if the app intentionally paints black.

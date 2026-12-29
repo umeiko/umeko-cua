@@ -28,7 +28,8 @@ export class Session {
   private usedScreenCapture = false;
   private stopped = false;
   private screenControl = false;
-  private displayIds = new Set<string>();
+  // Enumerated displays and their reusable Windows transforms for this turn.
+  private displayFrames = new Map<string, string | undefined>();
   private screenFrame?: { displayId: string; token: string };
   private current?: AbortController;
   private launchResult?: { opened: boolean | null };
@@ -206,11 +207,18 @@ export class Session {
     if (!signal) throw new CuaError("closed", "No active operation");
     signal.throwIfAborted();
     const params = validate(method, args);
-    // UIA focus on an edit control also requires an explicit desktop grant.
+    // Only the host can opt a Windows app into foreground desktop input.
     if (
       this.platform === "win32" &&
       this.screenControl &&
-      (method === "readScreen" || method === "clickElement")
+      [
+        "readScreen",
+        "clickElement",
+        "click",
+        "scroll",
+        "typeText",
+        "pressKey",
+      ].includes(method)
     )
       params.screenControl = true;
     if (
@@ -300,13 +308,14 @@ export class Session {
         );
       params.screenControl = true;
       if (method === "listDisplays") {
-        this.displayIds.clear();
+        const previous = this.displayFrames;
+        this.displayFrames = new Map();
         const items = Displays.parse(await call());
-        for (const item of items) this.displayIds.add(item.id);
+        for (const { id } of items) this.displayFrames.set(id, previous.get(id));
         return items;
       }
       const displayId = params.displayId as string;
-      if (!this.displayIds.has(displayId))
+      if (!this.displayFrames.has(displayId))
         throw new CuaError(
           "stale_display",
           "Select a current display via cua.getDisplay().",
@@ -330,10 +339,17 @@ export class Session {
             "invalid_result",
             "Missing display observation identifier",
           );
-        this.screenFrame = { displayId, token: info.frameId };
+        if (this.platform === "win32")
+          this.displayFrames.set(displayId, info.frameId);
+        else this.screenFrame = { displayId, token: info.frameId };
         return result;
       }
-      if (
+      if (this.platform === "win32") {
+        // Saved JS handles survive endActivity. Once the native mapping is
+        // gone, the same handle accepts physical pixels immediately.
+        if (params.frameId !== this.displayFrames.get(displayId))
+          delete params.frameId;
+      } else if (
         previous?.displayId !== displayId ||
         previous.token !== params.frameId
       )
@@ -500,8 +516,8 @@ export class Session {
       observation[key] = token;
       return result;
     }
-    // A tree refresh leaves the existing numbered image usable for a single
-    // click. All input consumes the frame and therefore this capability too.
+    // A tree refresh leaves numbered controls available for one click.
+    // Direct Windows coordinates are independent of the UIA observation.
     const paired =
       method === "clickElement" &&
       observation.frame &&
@@ -515,7 +531,11 @@ export class Session {
         "stale_snapshot",
         "Read the window tree again. Each input invalidates element IDs. Re-find by name and verify prior changes before continuing.",
       );
-    if (params.frameId && params.frameId !== observation.frame)
+    if (
+      this.platform !== "win32" &&
+      (method === "click" || method === "scroll") &&
+      (!params.frameId || params.frameId !== observation.frame)
+    )
       throw new CuaError(
         "stale_frame",
         "Pointer action not sent. Prior input may have succeeded. Each click, scroll or keyboard input invalidates the frame. Inspect a fresh win.screenshot() or win.readScreen() before the next pointer action. Do not replay earlier input.",
@@ -552,6 +572,9 @@ export class Session {
     this.continuousActivity = false;
     this.pendingChoices.clear();
     this.screenFrame = undefined;
+    if (this.platform === "win32")
+      for (const id of this.displayFrames.keys())
+        this.displayFrames.set(id, undefined);
     try {
       const result = await this.backend?.request(
         "endActivity",
@@ -573,7 +596,7 @@ export class Session {
     this.backend?.close();
     this.backend = undefined;
     this.usedScreenCapture = false;
-    this.displayIds.clear();
+    this.displayFrames.clear();
     this.screenFrame = undefined;
     this.windows.clear();
   }

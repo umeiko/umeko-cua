@@ -23,7 +23,8 @@ function fixture(t, platform = "darwin", point = null) {
               width: 900,
               height: 1024,
             },
-            { id: "1", name: "Main", primary: true, width: 1024, height: 768 },
+            { id: "1", name: "Main", primary: true, width: 1024, height: 768,
+              ...(platform === "win32" ? { pixelWidth: 2048, pixelHeight: 1536 } : {}) },
           ];
         if (method === "displayScreenshot" || method === "displayReadScreen") {
           const result = {
@@ -183,42 +184,126 @@ test("display dimensions need one enumeration and no screen capture", async (t) 
   );
 });
 
-for (const platform of ["win32", "x11"]) {
-  test(
-    platform + " binds foreground keyboard and pointer to one authorized frame",
-    async (t) => {
-      const { run, calls, session } = fixture(t, platform);
-      const out = await run(
-        "const d=await cua.getDisplay(); inspect(typeof d.readScreen); await d.screenshot(); await d.typeText('中文')",
-      );
-      assert.equal(out.content[0].text, "undefined");
-      assert.equal(calls.at(-1)[0], "displayTypeText");
-      await assert.rejects(run("await d.pressKey('a',['Control'])"), {
-        code: "stale_frame",
-      });
-      await run("await d.screenshot(); await d.pressKey('a',['Control'])");
-      assert.equal(calls.at(-1)[0], "displayPressKey");
-      await run(
-        "await d.screenshot(); await d.click([20,20]); await d.screenshot()",
-      );
-      await session.endActivity();
-      await assert.rejects(run("await d.click([20,20])"), {
-        code: "stale_frame",
-      });
-      await assert.rejects(run("await d.screenshot()", false), {
-        code: "denied",
-      });
-    },
+test("x11 binds foreground keyboard and pointer to one authorized frame", async (t) => {
+  const { run, calls, session } = fixture(t, "x11");
+  const out = await run(
+    "const d=await cua.getDisplay(); inspect(typeof d.readScreen); await d.screenshot(); await d.typeText('中文')",
   );
-}
+  assert.equal(out.content[0].text, "undefined");
+  assert.equal(calls.at(-1)[0], "displayTypeText");
+  await assert.rejects(run("await d.pressKey('a',['Control'])"), {
+    code: "stale_frame",
+  });
+  await run("await d.screenshot(); await d.pressKey('a',['Control'])");
+  assert.equal(calls.at(-1)[0], "displayPressKey");
+  await run(
+    "await d.screenshot(); await d.click([20,20]); await d.screenshot()",
+  );
+  await session.endActivity();
+  await assert.rejects(run("await d.click([20,20])"), {
+    code: "stale_frame",
+  });
+  await assert.rejects(run("await d.screenshot()", false), {
+    code: "denied",
+  });
+});
 
-test("Windows taskbar and crop share the display grant and one-use observation", async t => {
+test("Windows display and window input work sequentially without screenshots", async (t) => {
+  const { calls, run } = fixture(t, "win32");
+  const size = await run(
+    "const d=await cua.getDisplay(); inspect([d.pixelWidth,d.pixelHeight,d.screenshotSize])",
+  );
+  assert.deepEqual(JSON.parse(size.content[0].text), [
+    2048,
+    1536,
+    { width: 1024, height: 768 },
+  ]);
+  await run('const w=await cua.getWindow("App")');
+  const steps = (
+    target,
+  ) => `await ${target}.click([1165,562]); await ${target}.scroll([9,10],120);
+    await ${target}.typeText("example"); await ${target}.pressKey("Control+Home")`;
+  calls.length = 0;
+  await run(steps("d"));
+  await run(steps("w"));
+  assert.deepEqual(
+    calls.map(([m]) => m),
+    [
+      "displayClick",
+      "displayScroll",
+      "displayTypeText",
+      "displayPressKey",
+      "click",
+      "scroll",
+      "typeText",
+      "pressKey",
+    ],
+  );
+  for (const [method, params] of calls) {
+    assert.equal("frameId" in params, false);
+    assert.equal(params.screenControl, true);
+    if (method.endsWith("ressKey")) {
+      assert.equal(params.key, "Home");
+      assert.deepEqual(params.modifiers, ["Control"]);
+    }
+  }
+  calls.length = 0;
+  await assert.rejects(run("await d.click([5,6])", false), { code: "denied" });
+  await run(steps("w"), false);
+  assert.equal(calls.length, 4);
+  for (const [, params] of calls)
+    assert.equal("screenControl" in params, false);
+  assert.throws(
+    () =>
+      validate("click", {
+        appId: "a",
+        windowId: "w",
+        x: 5,
+        y: 6,
+        screenControl: true,
+      }),
+    { code: "invalid_params" },
+  );
+});
+
+test("Windows retains each display and window mapping across inputs with per-call raw override", async (t) => {
+  const { calls, run, session } = fixture(t, "win32");
+  await run(
+    'const d=await cua.getDisplay(); const w=await cua.getWindow("App"); const crop={x:45,y:20,width:140,height:90}; await d.screenshot(crop); await w.screenshot(crop)',
+  );
+  await run(
+    'const other=await cua.getDisplay("2"); await other.screenshot(); await d.click([7,8]); await w.typeText("abc"); await w.scroll([5,6],120)',
+  );
+  await run(
+    "await d.click({x:4,y:5,raw:true}); await w.scroll({x:4,y:5,raw:true},-120); await (await cua.getDisplay()).scroll([7,8],120); await w.click([9,10]); await other.click([20,30])",
+  );
+  const pointers = calls.filter(([m]) =>
+    ["displayClick", "displayScroll", "click", "scroll"].includes(m),
+  );
+  assert.deepEqual(
+    pointers.map(([, p]) => p.frameId),
+    ["f1", "window", undefined, undefined, "f1", "window", "f2"],
+  );
+  await session.endActivity();
+  await run(
+    "await d.click([1,2]); await other.click([2,3]); await w.click([4,5])",
+  );
+  assert.deepEqual(
+    calls.slice(-3).map(([, p]) => p.frameId),
+    [undefined, undefined, "window"],
+  );
+  await run("await d.screenshot(crop); await d.click([7,8])");
+  assert.equal(calls.at(-1)[1].frameId, "f3");
+});
+
+test("Windows taskbar and crop share the display grant and reusable mapping", async t => {
   const { calls, run } = fixture(t, "win32");
   await run("const d=await cua.getDisplay();const bar=await d.taskbar()");
   assert.equal(calls.at(-1)[1].taskbar, true);
   await run("await d.click(bar[0].point)");
   assert.equal(calls.at(-1)[1].x, 777);
-  await assert.rejects(run("await d.click(bar[0].point)"), {code:"stale_frame"});
+  await run("await d.click(bar[0].point)");
+  assert.equal(calls.at(-1)[1].frameId, "f1");
   const region = {x:5,y:2,width:400,height:90};
   await run("await d.screenshot({region:"+JSON.stringify(region)+"})");
   assert.deepEqual(calls.at(-1)[1].region, region);

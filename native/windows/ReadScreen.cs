@@ -77,7 +77,7 @@ internal static partial class Program
         source["truncated"] = access.Truncated;
         source["snapshotId"] = access.Id;
         snapshot = access;
-        // Keep the unmarked native-resolution PNG for subsequent pixel checks.
+        // Store the scale for subsequent coordinate conversions.
         image.Scale = scale;
         image.NumberedControls = access;
         frame = image;

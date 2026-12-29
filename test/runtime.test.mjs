@@ -122,7 +122,8 @@ test("element actions retain originating snapshot and raw IDs use the latest rea
 test("screen capture, frame-relative input and keyboard actions", async (t) => {
   const { run, calls } = setup(t);
   await run(open);
-  await assert.rejects(run("await win.click([5, 6])"), /screenshot/);
+  await run("await win.click([5, 6])");
+  assert.deepEqual(calls.at(-1), ["click", { ...target, x: 5, y: 6 }]);
   assert.deepEqual(await run("inspect(await win.getScreenshot())"), [image]);
   await run("await win.click([5, 6]); await win.scroll([1, 2], -120)");
   await run(

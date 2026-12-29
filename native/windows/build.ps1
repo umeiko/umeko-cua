@@ -16,7 +16,7 @@ $references = @('System.Web.Extensions.dll', 'System.Drawing.dll', 'System.Windo
 $importer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft SDKs\Windows\v10.0A\bin\NETFX 4.8 Tools\x64\TlbImp.exe'
 if (!(Test-Path -LiteralPath $importer)) { throw 'Install the .NET Framework 4.8 SDK (x64 TlbImp).' }
 $interop = Join-Path $destination.FullName ('UIA-' + [guid]::NewGuid().ToString('N') + '.dll')
-$sources = @('Program.cs', 'Windows.cs', 'Accessibility.cs', 'Input.cs', 'HitTarget.cs', 'Indicator.cs', 'ScreenControl.cs', 'AppLauncher.cs', 'Modal.cs', 'ReadScreen.cs') |
+$sources = @('Program.cs', 'Windows.cs', 'Accessibility.cs', 'Input.cs', 'Indicator.cs', 'ScreenControl.cs', 'AppLauncher.cs', 'Modal.cs', 'ReadScreen.cs') |
     ForEach-Object { Join-Path $PSScriptRoot $_ }
 try {
     & $importer (Join-Path $env:WINDIR 'System32\UIAutomationCore.dll') /namespace:Interop "/out:$interop" /silent | Out-Host

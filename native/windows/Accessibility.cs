@@ -37,7 +37,6 @@ internal static partial class Program
         internal void Visit(UIA.IUIAutomationElement element, string parentId, int depth, UIA.IUIAutomationCacheRequest cache)
         {
             if (++visits > 256 || Timer.ElapsedMilliseconds >= 3000) { Truncated = true; return; }
-            if (element.CachedProcessId != Owner.Pid) return;
             if (element.CachedNativeWindowHandle != IntPtr.Zero && !InTarget(Owner, element.CachedNativeWindowHandle)) return;
             string id = Token();
             var type = ControlType.LookupById(element.CachedControlType) ?? ControlType.Custom;
@@ -89,7 +88,6 @@ internal static partial class Program
         var cache = AutomationClient().CreateCacheRequest();
         cache.AddProperty(AutomationElement.NameProperty.Id);
         cache.AddProperty(AutomationElement.ControlTypeProperty.Id);
-        cache.AddProperty(AutomationElement.ProcessIdProperty.Id);
         cache.AddProperty(AutomationElement.NativeWindowHandleProperty.Id);
         cache.AddProperty(AutomationElement.IsPasswordProperty.Id);
         cache.AddProperty(AutomationElement.IsEnabledProperty.Id);
@@ -121,7 +119,6 @@ internal static partial class Program
         var root = client.ElementFromHandle(target.Hwnd);
         for (int depth = 0; item != null && depth < 64; depth++)
         {
-            if (item.CurrentProcessId != target.Pid) break;
             if (item.CurrentIsPassword != 0) throw new Failure("protected_element", "Password field is protected.");
             if (client.CompareElements(item, root) != 0) return;
             IntPtr handle = item.CurrentNativeWindowHandle;
@@ -129,33 +126,6 @@ internal static partial class Program
             item = client.RawViewWalker.GetParentElement(item);
         }
         throw StaleSnapshot();
-    }
-
-    // WinForms checks the physical mouse position on WM_LBUTTONUP. A background
-    // click can therefore be delivered but ignored. Choose one dispatch path
-    // before sending any input; never follow an uncertain click with a retry.
-    private static bool InvokeFormsButton(Target target, IntPtr child, Point point)
-    {
-        var name = new System.Text.StringBuilder(256);
-        if (child == target.Hwnd || GetClassName(child, name, name.Capacity) == 0 ||
-            !name.ToString().StartsWith("WindowsForms10.BUTTON.", StringComparison.OrdinalIgnoreCase)) return false;
-        var automation = AutomationClient();
-        var element = automation.ElementFromHandle(child);
-        if (element == null || element.CurrentControlType != ControlType.Button.Id) return false;
-        CheckAncestry(target, element);
-        var invoke = element.GetCurrentPattern(InvokePattern.Pattern.Id) as UIA.IUIAutomationInvokePattern;
-        if (invoke == null) throw new Failure("unsupported", "Button cannot be invoked. Inspect the control tree.");
-        var rect = element.CurrentBoundingRectangle;
-        target.Check();
-        frame.Check(target);
-        if (element.CurrentNativeWindowHandle != child || !InTarget(target, child) ||
-            !IsWindowEnabled(child) || !IsWindowEnabled(target.Hwnd) || !IsWindowVisible(child) ||
-            element.CurrentIsEnabled == 0 || element.CurrentIsPassword != 0 ||
-            point.X < rect.left || point.X >= rect.right || point.Y < rect.top || point.Y >= rect.bottom)
-            throw StaleFrame();
-        frame = null;
-        invoke.Invoke();
-        return true;
     }
 
     // A Win32 combo's popup list is its own top-level window. Resolve it
@@ -281,8 +251,8 @@ internal static partial class Program
             !PhysicalToLogicalPointForPerMonitorDPI(child,ref origin)) throw StaleSnapshot();
         int pos = Pack(new Point { X=screen.X-origin.X,Y=screen.Y-origin.Y });
         Indicator.Check();
-        Post(target,child,0x0201,1,pos);
-        Post(target,child,0x0202,0,pos);
+        Post(child,0x0201,1,pos);
+        Post(child,0x0202,0,pos);
     }
 
     private static void AccessibleAction(Target target, string method, Params p)

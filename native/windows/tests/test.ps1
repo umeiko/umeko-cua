@@ -21,6 +21,7 @@ try {
     if (Test-Path -LiteralPath $cursorExe) { Remove-Item -LiteralPath $cursorExe -Force }
 }
 if ($CursorOnly) { return }
+& (Join-Path $PSScriptRoot 'coordinates.ps1') -Helper $helper
 & $compiler /nologo /target:winexe /platform:x64 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$fixtureExe" (Join-Path $PSScriptRoot 'Fixture.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Failed to build fixture' }
 
@@ -106,12 +107,12 @@ try {
     if ((Find-FixtureWindow 'CUA target').id -ne $target.windowId) { throw 'Window identity changed on enumeration' }
     $crop = Invoke-HelperRequest screenshot ($target + @{region=@{x=30;y=105;width=80;height=30}})
     if ($crop.width -ne 80 -or $crop.height -ne 30) { throw 'Wrong crop dimensions' }
-    Invoke-HelperRequest click ($target + @{frameId=$crop.frameId;x=80;y=10}) invalid_params
+    Invoke-HelperRequest click ($target + @{frameId=$crop.frameId;x=180;y=10})
     $screen = Test-FixtureImage $target Lime
-    $point = @{frameId = $screen.frameId; x = 50; y = 120}
-    Invoke-HelperRequest click ($cover + $point) stale_frame
-    Invoke-HelperRequest click ($target + @{frameId = $screen.frameId; x = -1; y = 5}) invalid_params
-    Write-Output 'PASS app and window identity, covered client PNG, frame scope and bounds'
+    $point = @{frameId = $screen.frameId; x = 5; y = 5}
+    Invoke-HelperRequest click ($cover + $point)
+    Invoke-HelperRequest click ($target + @{x = 5; y = 5})
+    Write-Output 'PASS app and window identity, covered client PNG, optional coordinate mapping'
     $previous = Invoke-HelperRequest tree $target
     $tree = Invoke-HelperRequest tree $target
     $editor = $tree.elements | Where-Object { $_.role -eq 'Edit' -and !$_.password }
@@ -128,7 +129,7 @@ try {
     Invoke-HelperRequest setValue ($target + @{snapshotId = $tree.snapshotId; elementId = $editor.id; value = 'fixture-test'})
     Invoke-HelperRequest invoke ($target + $invoke)
     $null = Find-FixtureWindow 'Applied 1 fixture-test'
-    Invoke-HelperRequest click ($target + $point) stale_frame
+    Invoke-HelperRequest click ($target + $point)
     Write-Output 'PASS UIA setValue and invoke confirmed from actual window title, password redaction and stale token checks'
     $tree = Invoke-HelperRequest tree $target
     $room = $tree.elements | Where-Object { $_.role -eq 'ComboBox' -and $_.name -eq 'Room' }
@@ -156,7 +157,7 @@ try {
     Invoke-HelperRequest toggle ($binding + @{elementId = $option.id})
     $valid = Test-FixtureImage $target Lime
     Invoke-HelperRequest screenshot $cover capture_blank
-    Invoke-HelperRequest click ($target + @{frameId = $valid.frameId; x = 50; y = 120}) stale_frame
+    Invoke-HelperRequest click ($target + @{frameId = $valid.frameId; x = 5; y = 5})
     Write-Output 'PASS protected and unsupported UIA actions rejected, all-black cover rejected'
     $screen = Test-FixtureImage $target Lime
     Invoke-HelperRequest scroll ($target + @{x = 16; y = 186; delta = 120; frameId = $screen.frameId})
@@ -164,8 +165,8 @@ try {
     $screen = Test-FixtureImage $target Lime
     Invoke-HelperRequest click ($target + @{x = [int]($screen.width * 0.15); y = [int]($screen.height * 0.48); frameId = $screen.frameId})
     $null = Find-FixtureWindow 'Applied 2 fixture-test'
-    Invoke-HelperRequest pressKey ($target + @{key = 'A'; modifiers = @('Ctrl')}) unsupported
-    Write-Output 'PASS targeted wheel, click, unsupported modifier rejection'
+    Invoke-HelperRequest pressKey ($target + @{key = 'A'; modifiers = @('Ctrl')})
+    Write-Output 'PASS targeted wheel, click and modifier dispatch'
     # Invoking a background button must not implicitly focus the editor.
     $screen = Invoke-HelperRequest screenshot $target
     Invoke-HelperRequest click ($target + @{x=50; y=30; frameId=$screen.frameId})
@@ -192,17 +193,15 @@ try {
         $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
         $click = $display + @{frameId=$shot.frameId; x=[int](180*$shot.width/$area.Width); y=[int](138*$shot.height/$area.Height)}
         $null = Invoke-HelperRequest displayClick $click
-        Invoke-HelperRequest displayClick $click stale_frame
+        $null = Invoke-HelperRequest displayClick $click
         Start-Sleep -Milliseconds 200
-        $shot = Invoke-HelperRequest displayScreenshot $display
-        $null = Invoke-HelperRequest displayTypeText ($display + @{frameId=$shot.frameId; text=[string][char]0x4e2d})
+        $null = Invoke-HelperRequest displayTypeText ($display + @{text=[string][char]0x4e2d})
         $null = Find-FixtureWindow 'Character 20013'
-        $shot = Invoke-HelperRequest displayScreenshot $display
-        $null = Invoke-HelperRequest displayPressKey ($display + @{frameId=$shot.frameId; key='K'; modifiers=@('Control')})
+        $null = Invoke-HelperRequest displayPressKey ($display + @{key='K'; modifiers=@('Control')})
         $null = Find-FixtureWindow 'Key K'
         $end = Invoke-HelperRequest endActivity
         if (!$end.ended -or $end.stopped) { throw 'Failed to dismiss indicator' }
-        Write-Output 'PASS display authorization, capture, click, single-use frame, Unicode, chord and indicator teardown'
+        Write-Output 'PASS display authorization, capture, repeated click, frameless Unicode, chord and indicator teardown'
     }
     & (Join-Path $PSScriptRoot 'labels.ps1') -Window $target
     $fixture.Kill()
