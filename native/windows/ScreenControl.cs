@@ -74,8 +74,9 @@ internal static partial class Program
         var b = new Bitmap(r.Width,r.Height,PixelFormat.Format24bppRgb);
         try
         {
-            // SRCCOPY without CAPTUREBLT excludes our layered indicator windows.
-            using (var g = Graphics.FromImage(b)) g.CopyFromScreen(r.Location, System.Drawing.Point.Empty, r.Size);
+            Indicator.WithoutCursor(r, delegate {
+                using (var g = Graphics.FromImage(b)) g.CopyFromScreen(r.Location, System.Drawing.Point.Empty, r.Size);
+            });
             return b;
         }
         catch { b.Dispose(); throw; }

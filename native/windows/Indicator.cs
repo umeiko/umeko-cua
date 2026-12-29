@@ -262,6 +262,32 @@ internal static class Indicator
             Math.Max(area.Top, Math.Min(area.Bottom-1, p.Y)));
     }
 
+    [DllImport("dwmapi.dll")] private static extern int DwmFlush();
+
+    // Some Windows sessions include our layered cursor in GDI captures
+    // despite display affinity. Never compare a target with our own arrow.
+    // Leave the Stop strip and rim active throughout the capture.
+    internal static void WithoutCursor(Rectangle area, Action capture)
+    {
+        bool hidden = false;
+        strip.Invoke((Action)delegate {
+            if (!cursor.Visible || !cursor.Bounds.IntersectsWith(area)) return;
+            cursor.Hide();
+            hidden = true;
+        });
+        try
+        {
+            if (hidden) DwmFlush();
+            capture();
+        }
+        finally
+        {
+            if (hidden) strip.Invoke((Action)delegate {
+                if (strip.Visible && !stopped && hasPosition) cursor.Show();
+            });
+        }
+    }
+
     private static void Move(Point p)
     {
         position = p;
