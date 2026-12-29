@@ -67,6 +67,36 @@ internal static class CursorTest
         }
     }
 
+    private static void TestStrip()
+    {
+        var strip = (Form)indicator.GetField("strip", Private).GetValue(null);
+        Check(!strip.Visible && strip.TransparencyKey.IsEmpty, "Strip uses a color key");
+        Check((GetWindowLong(strip.Handle, -20) & 0x080800A0) == 0x08080080,
+            "Stop strip must receive clicks without activating");
+        var paint = indicator.GetMethod("PaintStrip", Private);
+        var present = indicator.GetMethod("PresentLayer", Private);
+        foreach (string caption in new[] { "Umeko  ·  正在操作", "Umeko  ·  后台操作" })
+        using (var frame = new Bitmap(strip.Width, strip.Height, PixelFormat.Format32bppPArgb))
+        {
+            using (var g = Graphics.FromImage(frame)) paint.Invoke(null, new object[] { g, caption });
+            Check((bool)present.Invoke(null, new object[] { strip, frame, strip.Location }), "Strip upload failed");
+            Check(frame.GetPixel(0, 0).A == 0, "Opaque strip corner");
+            int edges = 0, label = 0, stop = 0;
+            for (int y = 0; y < frame.Height; y++)
+            for (int x = 0; x < frame.Width; x++)
+            {
+                var p = frame.GetPixel(x, y);
+                if (p.A > 0 && p.A < 255)
+                {
+                    Check(p.R <= p.G && p.G <= p.B, "Purple fringe on strip");
+                    edges++;
+                }
+                if (p.A == 255 && p.R > 180) { if (x < 175) label++; else stop++; }
+            }
+            Check(edges > 50 && label > 50 && stop > 10, "Missing antialiasing or text");
+        }
+    }
+
     private static void TestLayer()
     {
         var cursor = (Form)indicator.GetField("cursor", Private).GetValue(null);
@@ -151,6 +181,8 @@ internal static class CursorTest
             indicator = Assembly.LoadFile(args[0]).GetType("Indicator", true);
             indicator.GetMethod("Start", Private).Invoke(null, null);
             var strip = (Form)indicator.GetField("strip", Private).GetValue(null);
+            strip.Invoke((Action)TestStrip);
+            Console.WriteLine("PASS stop strip alpha, neutral corners, captions and interactive style");
             strip.Invoke((Action)TestLayer);
             Console.WriteLine("PASS layered cursor, neutral antialiasing, portrait alpha, corner hotspots and fading click ring");
             Console.WriteLine("PASS inward blue gradient, non-overlapping corners, DPI scaling, clear center and small targets");

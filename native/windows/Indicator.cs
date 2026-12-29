@@ -29,13 +29,6 @@ internal static class Indicator
             ShowInTaskbar = false;
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
-            // TransparencyKey calls SetLayeredWindowAttributes, which prevents
-            // UpdateLayeredWindow from supplying per-pixel alpha on this HWND.
-            if (stop)
-            {
-                DoubleBuffered = true;
-                BackColor = TransparencyKey = Color.Fuchsia;
-            }
         }
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams
@@ -59,7 +52,7 @@ internal static class Indicator
     private static int rimDpi;
     private static Bitmap portrait;
     private static IntPtr tracked;
-    private static string caption = "Umeko  ·  正在操作";
+    private static string caption;
     private static bool background;
     [DllImport("user32")] private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
@@ -68,9 +61,6 @@ internal static class Indicator
     // Keep the Stop strip accessible; position the other windows just above the target.
     private static void Stack()
     {
-        background = tracked != IntPtr.Zero && tracked != GetForegroundWindow();
-        string text = background ? "Umeko  ·  后台操作" : "Umeko  ·  正在操作";
-        if (caption != text) { caption = text; strip.Invalidate(); }
         var after = new IntPtr(-1); // HWND_TOPMOST
         if (background)
         {
@@ -123,19 +113,6 @@ internal static class Indicator
             using (var original = Image.FromStream(stream)) portrait = new Bitmap(original, 50, 50);
             strip = new Panel(true) { Size = new Size(240, 36), Cursor = Cursors.Hand };
             strip.MouseDown += delegate { stopped = true; Hide(); };
-            strip.Paint += delegate(object s, PaintEventArgs e) {
-                var g = e.Graphics;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var brush = new SolidBrush(Color.FromArgb(23, 34, 71)))
-                {
-                    g.FillEllipse(brush, 0, 0, 36, 36);
-                    g.FillEllipse(brush, 204, 0, 36, 36);
-                    g.FillRectangle(brush, 18, 0, 204, 36);
-                }
-                using (var brush = new SolidBrush(Color.FromArgb(54, 68, 103))) g.FillRectangle(brush, 175, 5, 54, 26);
-                TextRenderer.DrawText(g, caption, SystemFonts.MessageBoxFont, new Point(16, 9), Color.White);
-                TextRenderer.DrawText(g, "停止", SystemFonts.MessageBoxFont, new Point(184, 9), Color.White);
-            };
             cursor = new Panel(false) { Size = new Size(136, 136) };
             rim = new Panel[4];
             for (int i = 0; i < rim.Length; i++) rim[i] = new Panel(false);
@@ -350,6 +327,55 @@ internal static class Indicator
         return true;
     }
 
+    // GDI color keys leak the key color into antialiased corners. Composite
+    // the entire strip (including text) on the same alpha surface as the cursor.
+    private static void PaintStrip(Graphics g, string text)
+    {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        using (var path = new GraphicsPath())
+        using (var brush = new SolidBrush(Color.FromArgb(23, 34, 71)))
+        {
+            path.AddArc(0, 0, 36, 36, 90, 180);
+            path.AddArc(204, 0, 36, 36, 270, 180);
+            path.CloseFigure();
+            g.FillPath(brush, path);
+        }
+        using (var stop = new GraphicsPath())
+        using (var brush = new SolidBrush(Color.FromArgb(54, 68, 103)))
+        {
+            stop.AddArc(175, 5, 26, 26, 90, 180);
+            stop.AddArc(207, 5, 26, 26, 270, 180);
+            stop.CloseFigure();
+            g.FillPath(brush, stop);
+        }
+        using (var font = new Font(SystemFonts.MessageBoxFont.FontFamily, 13, GraphicsUnit.Pixel))
+        using (var format = new StringFormat { LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+        {
+            g.DrawString(text, font, Brushes.White, new RectangleF(15, 0, 158, 36), format);
+            format.Alignment = StringAlignment.Center;
+            g.DrawString("停止", font, Brushes.White, new RectangleF(175, 0, 58, 36), format);
+        }
+    }
+
+    private static bool LayoutStrip(Point location)
+    {
+        background = tracked != IntPtr.Zero && tracked != GetForegroundWindow();
+        string text = background ? "Umeko  ·  后台操作" : "Umeko  ·  正在操作";
+        if (strip.Visible && caption == text)
+        {
+            strip.Location = location;
+            return true;
+        }
+        using (var frame = new Bitmap(strip.Width, strip.Height, PixelFormat.Format32bppPArgb))
+        {
+            using (var g = Graphics.FromImage(frame)) PaintStrip(g, text);
+            if (!PresentLayer(strip, frame, location)) return false;
+        }
+        caption = text;
+        return true;
+    }
+
     private static void Layout(Rectangle rect, Point avoid)
     {
         box = rect;
@@ -359,8 +385,7 @@ internal static class Indicator
         var proposed = new Rectangle(x,y,strip.Width,strip.Height);
         proposed.Inflate(10,10);
         if (proposed.Contains(avoid)) y = area.Bottom-strip.Height-4;
-        strip.Location = new Point(x, y);
-        if (!LayoutRim(rect)) { stopped = true; Hide(); return; }
+        if (!LayoutStrip(new Point(x, y)) || !LayoutRim(rect)) { stopped = true; Hide(); return; }
         if (hasPosition && rect.Contains(position))
         {
             Move(position);
